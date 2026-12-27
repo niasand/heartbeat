@@ -22,15 +22,19 @@ class SecureCredentialStore @Inject constructor(
 ) {
     private val prefs: SharedPreferences = createPrefs(context)
 
-    private val _siliconFlowApiKey = MutableStateFlow(prefs.getString(KEY_SILICONFLOW, null))
-    val siliconFlowApiKeyFlow: Flow<String?> = _siliconFlowApiKey.asStateFlow()
+    private val _deepSeekApiKey = MutableStateFlow(prefs.getString(KEY_DEEPSEEK, null))
+    val deepSeekApiKeyFlow: Flow<String?> = _deepSeekApiKey.asStateFlow()
 
     private val _syncToken = MutableStateFlow(prefs.getString(KEY_SYNC_TOKEN, null))
     val syncTokenFlow: Flow<String?> = _syncToken.asStateFlow()
 
-    fun getSiliconFlowApiKey(): String? = prefs.getString(KEY_SILICONFLOW, null)
+    fun getDeepSeekApiKey(): String? = prefs.getString(KEY_DEEPSEEK, null)
 
     fun getSyncToken(): String? = prefs.getString(KEY_SYNC_TOKEN, null)
+
+    fun hasLegacySiliconFlowApiKey(): Boolean {
+        return !prefs.getString(KEY_SILICONFLOW, null).isNullOrBlank()
+    }
 
     fun getOrCreateDeviceId(): String {
         val existing = prefs.getString(KEY_DEVICE_ID, null)
@@ -40,10 +44,10 @@ class SecureCredentialStore @Inject constructor(
         return created
     }
 
-    fun saveSiliconFlowApiKey(value: String) {
+    fun saveDeepSeekApiKey(value: String) {
         val trimmed = value.trim()
-        prefs.edit().putString(KEY_SILICONFLOW, trimmed).apply()
-        _siliconFlowApiKey.value = trimmed.ifBlank { null }
+        prefs.edit().putString(KEY_DEEPSEEK, trimmed).apply()
+        _deepSeekApiKey.value = trimmed.ifBlank { null }
     }
 
     fun saveSyncToken(value: String) {
@@ -55,12 +59,13 @@ class SecureCredentialStore @Inject constructor(
     fun migrateLegacySiliconFlowApiKey(legacy: String?) {
         if (legacy.isNullOrBlank()) return
         if (prefs.getString(KEY_SILICONFLOW, null).isNullOrBlank()) {
-            saveSiliconFlowApiKey(legacy)
+            prefs.edit().putString(KEY_SILICONFLOW, legacy.trim()).apply()
         }
     }
 
     companion object {
         private const val PREFS_NAME = "secure_credentials"
+        private const val KEY_DEEPSEEK = "deepseek_api_key"
         private const val KEY_SILICONFLOW = "siliconflow_api_key"
         private const val KEY_SYNC_TOKEN = "sync_api_token"
         private const val KEY_DEVICE_ID = "sync_device_id"

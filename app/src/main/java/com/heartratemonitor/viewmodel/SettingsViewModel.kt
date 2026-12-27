@@ -44,9 +44,11 @@ class SettingsViewModel @Inject constructor(
     val timerSoundUri: StateFlow<String?> = preferencesManager.timerSoundUriFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, null
     )
-    val siliconFlowApiKey: StateFlow<String?> = preferencesManager.siliconFlowApiKeyFlow.stateIn(
+    val deepSeekApiKey: StateFlow<String?> = preferencesManager.deepSeekApiKeyFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, null
     )
+    val hasLegacySiliconFlowApiKey: Boolean
+        get() = preferencesManager.hasLegacySiliconFlowApiKey
     val syncToken: StateFlow<String?> = preferencesManager.syncTokenFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, null
     )
@@ -178,8 +180,8 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesManager.saveTimerSoundUri(value) }
     }
 
-    fun saveSiliconFlowApiKey(value: String) {
-        viewModelScope.launch { preferencesManager.saveSiliconFlowApiKey(value) }
+    fun saveDeepSeekApiKey(value: String) {
+        viewModelScope.launch { preferencesManager.saveDeepSeekApiKey(value) }
     }
 
     fun saveSyncToken(value: String) {

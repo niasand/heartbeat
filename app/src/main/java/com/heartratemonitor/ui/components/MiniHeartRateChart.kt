@@ -3,12 +3,12 @@ package com.heartratemonitor.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.heartratemonitor.ui.theme.AppColors
 
 /**
  * 极简心率折线图，用于主屏卡片内的实时趋势展示。
@@ -18,7 +18,7 @@ import com.heartratemonitor.ui.theme.AppColors
 fun MiniHeartRateChart(
     samples: List<Int>,
     modifier: Modifier = Modifier,
-    lineColor: androidx.compose.ui.graphics.Color = AppColors.HeartRateNormal,
+    lineColor: Color = MaterialTheme.colorScheme.primary,
     strokeWidth: Float = 4f
 ) {
     Canvas(modifier = modifier) {

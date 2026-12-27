@@ -213,7 +213,7 @@ class HeartRateViewModel @Inject constructor(
         null
     )
 
-    val siliconFlowApiKey: StateFlow<String?> = preferencesManager.siliconFlowApiKeyFlow.stateIn(
+    val deepSeekApiKey: StateFlow<String?> = preferencesManager.deepSeekApiKeyFlow.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
         null
@@ -718,11 +718,11 @@ class HeartRateViewModel @Inject constructor(
     }
 
     /**
-     * 保存硅基流动 API Key
+     * 保存 DeepSeek API Key
      */
-    fun saveSiliconFlowApiKey(value: String) {
+    fun saveDeepSeekApiKey(value: String) {
         viewModelScope.launch {
-            preferencesManager.saveSiliconFlowApiKey(value)
+            preferencesManager.saveDeepSeekApiKey(value)
         }
     }
 

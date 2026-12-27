@@ -91,7 +91,7 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
     val lowThreshold by viewModel.lowThreshold.collectAsState()
     val themeColor by viewModel.themeColor.collectAsState()
     val savedSoundUri by viewModel.timerSoundUri.collectAsState()
-    val siliconFlowApiKey by viewModel.siliconFlowApiKey.collectAsState()
+    val deepSeekApiKey by viewModel.deepSeekApiKey.collectAsState()
     val syncToken by viewModel.syncToken.collectAsState()
     val heartbeatSoundEnabled by viewModel.heartbeatSoundEnabled.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
@@ -338,16 +338,23 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                 onSaveSound = { uri -> viewModel.saveTimerSoundUri(uri.toString()) }
             )
 
-            // 硅基流动 API Key 设置卡片
+            // DeepSeek API Key 设置卡片
             SettingsCard(title = "AI 解析") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "智能计时输入事件和时间后，使用 AI 解析事件名和时长。配置硅基流动 API Key 以启用此功能。",
+                        text = "智能计时 / 智能闹钟会调用 DeepSeek 开放平台解析事件。请填写 DeepSeek API Key（platform.deepseek.com）。Key 仅保存在本机加密存储中。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    var apiKeyInput by remember { mutableStateOf(siliconFlowApiKey ?: "") }
-                    val currentApiKey = siliconFlowApiKey
+                    if (viewModel.hasLegacySiliconFlowApiKey && deepSeekApiKey.isNullOrBlank()) {
+                        Text(
+                            text = "检测到此前保存的其他服务商 Key，无法用于 DeepSeek。请重新填写 DeepSeek API Key。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    var apiKeyInput by remember { mutableStateOf(deepSeekApiKey ?: "") }
+                    val currentApiKey = deepSeekApiKey
                     LaunchedEffect(currentApiKey) {
                         if (apiKeyInput.isEmpty() && !currentApiKey.isNullOrEmpty()) {
                             apiKeyInput = currentApiKey
@@ -357,16 +364,16 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("API Key") },
+                        label = { Text("DeepSeek API Key") },
                         singleLine = true,
                         placeholder = { Text("sk-...") },
                         visualTransformation = PasswordVisualTransformation()
                     )
                     Button(
-                        onClick = { viewModel.saveSiliconFlowApiKey(apiKeyInput.trim()) },
+                        onClick = { viewModel.saveDeepSeekApiKey(apiKeyInput.trim()) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("保存 API Key")
+                        Text("保存 DeepSeek API Key")
                     }
                 }
             }

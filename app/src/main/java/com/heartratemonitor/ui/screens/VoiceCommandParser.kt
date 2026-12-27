@@ -1,6 +1,7 @@
 package com.heartratemonitor.ui.screens
 
 import com.google.gson.Gson
+import com.google.gson.JsonSyntaxException
 import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,15 +12,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 /**
- * Parses Chinese natural-language voice commands into structured timer data
- * using Silicon Flow's DeepSeek-V2.5 API.
+ * Parses Chinese natural-language commands into structured timer/alarm data
+ * using DeepSeek's OpenAI-compatible Chat Completions API.
  *
  * Example: "我要煎个牛排，帮我倒计时7分钟" → VoiceInputResult(eventName="煎牛排", minutes=7, seconds=0)
  */
 object VoiceCommandParser {
 
-    private const val API_BASE = "https://api.siliconflow.cn/v1/chat/completions"
-    private const val MODEL = "deepseek-ai/DeepSeek-V2.5"
+    internal const val API_BASE = "https://api.deepseek.com/chat/completions"
+    // deepseek-chat was retired on 2026-07-24; deepseek-flash is the current non-thinking chat model.
+    internal const val MODEL = "deepseek-flash"
 
     private val gson = Gson()
     private val client = OkHttpClient.Builder()
@@ -62,43 +64,13 @@ object VoiceCommandParser {
 
         return withContext(Dispatchers.IO) {
             try {
-                val requestBody = gson.toJson(ChatRequest(
-                    model = MODEL,
-                    messages = listOf(
-                        Message(role = "system", content = SYSTEM_PROMPT),
-                        Message(role = "user", content = text)
-                    ),
-                    temperature = 0.1,
+                val content = requestAssistantContent(
+                    apiKey = apiKey,
+                    systemPrompt = SYSTEM_PROMPT,
+                    userText = text,
                     maxTokens = 100
-                ))
-
-                val request = Request.Builder()
-                    .url(API_BASE)
-                    .addHeader("Authorization", "Bearer $apiKey")
-                    .addHeader("Content-Type", "application/json")
-                    .post(requestBody.toRequestBody("application/json".toMediaType()))
-                    .build()
-
-                val response = client.newCall(request).execute()
-                val body = response.body?.string() ?: return@withContext null
-
-                if (!response.isSuccessful) return@withContext null
-
-                val chatResponse = gson.fromJson(body, ChatResponse::class.java)
-                val content = chatResponse.choices.firstOrNull()?.message?.content ?: return@withContext null
-
-                // Extract JSON from response (handle markdown code blocks)
-                val jsonStr = content
-                    .replace("```json", "")
-                    .replace("```", "")
-                    .trim()
-
-                val parsed = gson.fromJson(jsonStr, ParsedResult::class.java)
-                VoiceInputResult(
-                    eventName = parsed.eventName?.ifBlank { "语音计时" } ?: "语音计时",
-                    minutes = parsed.minutes?.coerceIn(0, 999) ?: 0,
-                    seconds = parsed.seconds?.coerceIn(0, 59) ?: 0
-                )
+                ) ?: return@withContext null
+                parseTimerContent(content)
             } catch (_: Exception) {
                 null
             }
@@ -113,52 +85,112 @@ object VoiceCommandParser {
 
         return withContext(Dispatchers.IO) {
             try {
-                val requestBody = gson.toJson(ChatRequest(
-                    model = MODEL,
-                    messages = listOf(
-                        Message(role = "system", content = ALARM_SYSTEM_PROMPT),
-                        Message(role = "user", content = text)
-                    ),
-                    temperature = 0.1,
+                val content = requestAssistantContent(
+                    apiKey = apiKey,
+                    systemPrompt = ALARM_SYSTEM_PROMPT,
+                    userText = text,
                     maxTokens = 120
-                ))
-
-                val request = Request.Builder()
-                    .url(API_BASE)
-                    .addHeader("Authorization", "Bearer $apiKey")
-                    .addHeader("Content-Type", "application/json")
-                    .post(requestBody.toRequestBody("application/json".toMediaType()))
-                    .build()
-
-                val response = client.newCall(request).execute()
-                val body = response.body?.string() ?: return@withContext null
-
-                if (!response.isSuccessful) return@withContext null
-
-                val chatResponse = gson.fromJson(body, ChatResponse::class.java)
-                val content = chatResponse.choices.firstOrNull()?.message?.content ?: return@withContext null
-                val jsonStr = content
-                    .replace("```json", "")
-                    .replace("```", "")
-                    .trim()
-
-                val parsed = gson.fromJson(jsonStr, ParsedAlarmResult::class.java)
-                val hour = parsed.hour?.coerceIn(0, 23) ?: return@withContext null
-                val minute = parsed.minute?.coerceIn(0, 59) ?: 0
-                val eventName = parsed.eventName?.ifBlank { parsed.purpose ?: "智能闹钟" }
-                    ?: parsed.purpose?.ifBlank { "智能闹钟" }
-                    ?: "智能闹钟"
-
-                VoiceAlarmResult(
-                    eventName = eventName,
-                    hour = hour,
-                    minute = minute,
-                    dateOffsetDays = (parsed.dateOffsetDays ?: 0).coerceIn(0, 7)
-                )
+                ) ?: return@withContext null
+                parseAlarmContent(content)
             } catch (_: Exception) {
                 null
             }
         }
+    }
+
+    internal fun buildChatRequestJson(
+        systemPrompt: String,
+        userText: String,
+        maxTokens: Int
+    ): String {
+        return gson.toJson(
+            ChatRequest(
+                model = MODEL,
+                messages = listOf(
+                    Message(role = "system", content = systemPrompt),
+                    Message(role = "user", content = userText)
+                ),
+                temperature = 0.1,
+                maxTokens = maxTokens,
+                responseFormat = ResponseFormat(type = "json_object"),
+                thinking = ThinkingConfig(type = "disabled")
+            )
+        )
+    }
+
+    internal fun parseAssistantContent(responseBody: String?): String? {
+        if (responseBody.isNullOrBlank()) return null
+        return try {
+            val chatResponse = gson.fromJson(responseBody, ChatResponse::class.java) ?: return null
+            chatResponse.choices?.firstOrNull()?.message?.content?.takeIf { it.isNotBlank() }
+        } catch (_: JsonSyntaxException) {
+            null
+        }
+    }
+
+    internal fun unwrapJsonPayload(content: String): String {
+        val trimmed = content.trim()
+        val fenced = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+            .find(trimmed)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+        val candidate = fenced ?: trimmed
+        val start = candidate.indexOf('{')
+        val end = candidate.lastIndexOf('}')
+        return if (start >= 0 && end > start) candidate.substring(start, end + 1) else candidate
+    }
+
+    internal fun parseTimerContent(content: String): VoiceInputResult? {
+        return try {
+            val parsed = gson.fromJson(unwrapJsonPayload(content), ParsedResult::class.java) ?: return null
+            VoiceInputResult(
+                eventName = parsed.eventName?.ifBlank { "语音计时" } ?: "语音计时",
+                minutes = parsed.minutes?.coerceIn(0, 999) ?: 0,
+                seconds = parsed.seconds?.coerceIn(0, 59) ?: 0
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun parseAlarmContent(content: String): VoiceAlarmResult? {
+        return try {
+            val parsed = gson.fromJson(unwrapJsonPayload(content), ParsedAlarmResult::class.java) ?: return null
+            val hour = parsed.hour?.coerceIn(0, 23) ?: return null
+            val minute = parsed.minute?.coerceIn(0, 59) ?: 0
+            val eventName = parsed.eventName?.ifBlank { parsed.purpose ?: "智能闹钟" }
+                ?: parsed.purpose?.ifBlank { "智能闹钟" }
+                ?: "智能闹钟"
+            VoiceAlarmResult(
+                eventName = eventName,
+                hour = hour,
+                minute = minute,
+                dateOffsetDays = (parsed.dateOffsetDays ?: 0).coerceIn(0, 7)
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun requestAssistantContent(
+        apiKey: String,
+        systemPrompt: String,
+        userText: String,
+        maxTokens: Int
+    ): String? {
+        val requestBody = buildChatRequestJson(systemPrompt, userText, maxTokens)
+        val request = Request.Builder()
+            .url(API_BASE)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .addHeader("Content-Type", "application/json")
+            .post(requestBody.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val response = client.newCall(request).execute()
+        val body = response.body?.string()
+        if (!response.isSuccessful) return null
+        return parseAssistantContent(body)
     }
 
     private fun parseAlarmLocally(text: String): VoiceAlarmResult? {
@@ -219,7 +251,17 @@ object VoiceCommandParser {
         val model: String,
         val messages: List<Message>,
         val temperature: Double,
-        @SerializedName("max_tokens") val maxTokens: Int
+        @SerializedName("max_tokens") val maxTokens: Int,
+        @SerializedName("response_format") val responseFormat: ResponseFormat,
+        val thinking: ThinkingConfig
+    )
+
+    data class ResponseFormat(
+        val type: String
+    )
+
+    data class ThinkingConfig(
+        val type: String
     )
 
     data class Message(
@@ -228,11 +270,11 @@ object VoiceCommandParser {
     )
 
     data class ChatResponse(
-        val choices: List<Choice>
+        val choices: List<Choice>?
     )
 
     data class Choice(
-        val message: Message
+        val message: Message?
     )
 
     data class ParsedResult(
