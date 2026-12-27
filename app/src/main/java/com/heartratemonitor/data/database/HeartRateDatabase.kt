@@ -19,7 +19,7 @@ import com.heartratemonitor.data.entity.TimerSessionEntity
  */
 @Database(
     entities = [HeartRateEntity::class, TimerSessionEntity::class, AlarmRecordEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -79,6 +79,41 @@ abstract class HeartRateDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    DELETE FROM heart_rates
+                    WHERE id NOT IN (
+                        SELECT MIN(id) FROM heart_rates GROUP BY timestamp
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM timer_sessions
+                    WHERE id NOT IN (
+                        SELECT MIN(id) FROM timer_sessions GROUP BY timestamp
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM alarm_records
+                    WHERE id NOT IN (
+                        SELECT MIN(id) FROM alarm_records GROUP BY created_at
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("DROP INDEX IF EXISTS `index_heart_rates_timestamp`")
+                db.execSQL("DROP INDEX IF EXISTS `index_timer_sessions_timestamp`")
+                db.execSQL("DROP INDEX IF EXISTS `index_alarm_records_created_at`")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_heart_rates_timestamp` ON `heart_rates` (`timestamp`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_timer_sessions_timestamp` ON `timer_sessions` (`timestamp`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_alarm_records_created_at` ON `alarm_records` (`created_at`)")
+            }
+        }
+
         fun getDatabase(context: Context): HeartRateDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -90,7 +125,8 @@ abstract class HeartRateDatabase : RoomDatabase() {
                         MIGRATION_1_2,
                         MIGRATION_2_3,
                         MIGRATION_3_4,
-                        MIGRATION_4_5
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
                     )
                     .build()
                 INSTANCE = instance

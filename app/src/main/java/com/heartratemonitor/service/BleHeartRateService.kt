@@ -21,7 +21,9 @@ import com.heartratemonitor.ble.BleConnectionManager
 import com.heartratemonitor.ble.BleScanner
 import com.heartratemonitor.ui.MainActivity
 import com.heartratemonitor.data.pref.PreferencesManager
+import com.heartratemonitor.data.HeartRateIngestor
 import com.heartratemonitor.util.HeartRateValidator
+import com.heartratemonitor.util.NotificationThrottle
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +60,9 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
     @Inject
     lateinit var preferencesManager: PreferencesManager
 
+    @Inject
+    lateinit var heartRateIngestor: HeartRateIngestor
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val binder = LocalBinder()
 
@@ -68,6 +73,7 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
     private var lastAlertTime = 0L
     private val alertCooldown = 30000L
     private var lastNotifiedHeartRate = 0
+    private var lastNotificationAt = 0L
 
     private val _serviceState = MutableStateFlow<ServiceState>(ServiceState.IDLE)
     val serviceState: StateFlow<ServiceState> = _serviceState
@@ -136,6 +142,9 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
         bleConnectionManager.disconnect()
         bleScanner.stopScan()
         _serviceState.value = ServiceState.IDLE
+        serviceScope.launch {
+            heartRateIngestor.flush()
+        }
     }
 
     fun setThresholds(high: Int, low: Int) {
@@ -148,19 +157,19 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
                 when (state) {
                     is com.heartratemonitor.ble.ConnectionState.CONNECTED -> {
                         _serviceState.value = ServiceState.MONITORING
-                        updateNotification(lastNotifiedHeartRate)
+                        updateNotification(lastNotifiedHeartRate, force = true)
                     }
                     is com.heartratemonitor.ble.ConnectionState.DISCONNECTED -> {
                         _serviceState.value = ServiceState.IDLE
-                        updateNotification(lastNotifiedHeartRate, reconnecting = true)
+                        updateNotification(lastNotifiedHeartRate, reconnecting = true, force = true)
                     }
                     is com.heartratemonitor.ble.ConnectionState.CONNECTING -> {
                         _serviceState.value = ServiceState.CONNECTING
-                        updateNotification(lastNotifiedHeartRate, reconnecting = true)
+                        updateNotification(lastNotifiedHeartRate, reconnecting = true, force = true)
                     }
                     is com.heartratemonitor.ble.ConnectionState.ERROR -> {
                         _serviceState.value = ServiceState.ERROR(state.message)
-                        updateNotification(lastNotifiedHeartRate, reconnecting = true)
+                        updateNotification(lastNotifiedHeartRate, reconnecting = true, force = true)
                     }
                 }
             }
@@ -173,8 +182,11 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
                         Log.w(TAG, "Ignoring invalid heart rate in service: ${data.value}")
                         return@let
                     }
+                    val previousBpm = lastNotifiedHeartRate
                     lastNotifiedHeartRate = data.value
-                    updateNotification(data.value)
+                    val alert = data.value > preferencesManager.cachedHighThreshold ||
+                        data.value < preferencesManager.cachedLowThreshold
+                    updateNotification(data.value, force = alert, previousBpm = previousBpm)
                     checkThresholds(data.value)
                 }
             }
@@ -237,7 +249,24 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun updateNotification(heartRate: Int, reconnecting: Boolean = false) {
+    private fun updateNotification(
+        heartRate: Int,
+        reconnecting: Boolean = false,
+        force: Boolean = false,
+        previousBpm: Int = lastNotifiedHeartRate
+    ) {
+        val now = System.currentTimeMillis()
+        if (!NotificationThrottle.shouldUpdateHeartRate(
+                now = now,
+                lastUpdateAt = lastNotificationAt,
+                lastBpm = previousBpm,
+                newBpm = heartRate,
+                force = force || reconnecting
+            )
+        ) {
+            return
+        }
+        lastNotificationAt = now
         val notification = createNotification(heartRate, reconnecting)
         startForegroundWithType(notification)
     }
@@ -333,6 +362,9 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
         super.onDestroy()
         Log.d(TAG, "Service destroyed")
         stopMonitoring()
+        kotlinx.coroutines.runBlocking {
+            heartRateIngestor.flush()
+        }
         textToSpeech?.shutdown()
         serviceScope.cancel()
     }

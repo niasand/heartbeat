@@ -40,28 +40,20 @@ class SyncApiClient @Inject constructor(
         var syncedTS = 0
         var syncedAlarm = 0
 
-        val heartRateChunks = request.heartRates.chunked(BATCH_SIZE).ifEmpty { listOf(emptyList()) }
-        val timerChunks = request.timerSessions.chunked(BATCH_SIZE).ifEmpty { listOf(emptyList()) }
-        val alarmChunks = request.alarmRecords.chunked(BATCH_SIZE).ifEmpty { listOf(emptyList()) }
-        val rounds = maxOf(heartRateChunks.size, timerChunks.size, alarmChunks.size)
-
-        for (index in 0 until rounds) {
-            val chunk = SyncRequest(
-                heartRates = heartRateChunks.getOrElse(index) { emptyList() },
-                timerSessions = timerChunks.getOrElse(index) { emptyList() },
-                alarmRecords = alarmChunks.getOrElse(index) { emptyList() }
-            )
-            if (chunk.heartRates.isEmpty() && chunk.timerSessions.isEmpty() && chunk.alarmRecords.isEmpty()) {
-                continue
-            }
-            val response = postSync(chunk, auth)
-            if (!response.success) {
-                return@withContext response
-            }
-            syncedHR += response.syncedHeartRates
-            syncedTS += response.syncedTimerSessions
-            syncedAlarm += response.syncedAlarmRecords
+        // Repository now uploads one bounded chunk at a time so the watermark can advance per batch.
+        if (request.heartRates.size > BATCH_SIZE ||
+            request.timerSessions.size > BATCH_SIZE ||
+            request.alarmRecords.size > BATCH_SIZE
+        ) {
+            return@withContext SyncResponse(success = false, message = "同步批次过大")
         }
+        val response = postSync(request, auth)
+        if (!response.success) {
+            return@withContext response
+        }
+        syncedHR += response.syncedHeartRates
+        syncedTS += response.syncedTimerSessions
+        syncedAlarm += response.syncedAlarmRecords
 
         SyncResponse(
             success = true,

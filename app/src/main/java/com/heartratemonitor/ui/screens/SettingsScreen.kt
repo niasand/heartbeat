@@ -51,6 +51,7 @@ import com.heartratemonitor.R
 import com.heartratemonitor.ui.theme.AppColors
 import com.heartratemonitor.ui.theme.toColorString
 import com.heartratemonitor.viewmodel.HeartRateViewModel
+import com.heartratemonitor.viewmodel.SettingsViewModel
 import android.content.Intent
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Close
@@ -64,7 +65,7 @@ import java.util.Locale
 @AndroidEntryPoint
 class SettingsActivity : ComponentActivity() {
 
-    private val viewModel: HeartRateViewModel by viewModels()
+    private val viewModel: SettingsViewModel by viewModels()
 
     private lateinit var finishCallback: () -> Unit
 
@@ -84,7 +85,7 @@ class SettingsActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(finishCallback: () -> Unit, viewModel: HeartRateViewModel) {
+fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
     val highThreshold by viewModel.highThreshold.collectAsState()
     val lowThreshold by viewModel.lowThreshold.collectAsState()
     val themeColor by viewModel.themeColor.collectAsState()

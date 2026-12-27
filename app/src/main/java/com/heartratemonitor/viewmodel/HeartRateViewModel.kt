@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -68,10 +69,6 @@ class HeartRateViewModel @Inject constructor(
     private val recentHeartRateWindowSize = 30
     private val _recentHeartRates = MutableStateFlow<List<Int>>(emptyList())
     val recentHeartRates: StateFlow<List<Int>> = _recentHeartRates
-
-    // 严格递增的数据版本号，每次保存心率时 +1，用于强制 UI 刷新
-    private val _dataVersion = MutableStateFlow(0)
-    val dataVersion: StateFlow<Int> = _dataVersion
 
     // 跟踪是否已尝试自动连接（跨 Activity 切换不丢失）
     private val _hasAutoConnectAttempted = MutableStateFlow(false)
@@ -293,12 +290,21 @@ class HeartRateViewModel @Inject constructor(
     )
 
     init {
-        // 只加载最近时间窗内的心率，避免每次插入都把全表读进内存
+        // 只加载最近时间窗内的心率，并在列表未变化时跳过 UI 刷新
         viewModelScope.launch {
             val since = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-            heartRateRepository.getRecentSince(since, 600).collect { entities ->
-                _heartRateHistory.value = entities
-                calculateStats(entities)
+            heartRateRepository.getRecentSince(since, 600)
+                .distinctUntilChanged()
+                .collect { entities ->
+                    _heartRateHistory.value = entities
+                }
+        }
+
+        // 24 小时统计走聚合查询，低频刷新，避免被 600 条展示上限截断
+        viewModelScope.launch {
+            while (true) {
+                refreshWindowStats()
+                delay(30_000L)
             }
         }
 
@@ -329,11 +335,12 @@ class HeartRateViewModel @Inject constructor(
             }
         }
 
-        // 加载过去7天的每日心率统计（随最近样本变化自动刷新）
+        // 7 天聚合统计独立低频刷新，不再跟随每次写入
         viewModelScope.launch {
-            val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000
-            heartRateRepository.getRecentSince(sevenDaysAgo, 1).collect {
+            while (true) {
+                val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000
                 _dailyStats.value = heartRateRepository.getDailyStats(sevenDaysAgo)
+                delay(60_000L)
             }
         }
 
@@ -429,7 +436,6 @@ class HeartRateViewModel @Inject constructor(
         }
 
         _currentHeartRate.value = heartRate
-        _dataVersion.value++
 
         // 维护最近样本滑动窗口（保留最近 windowSize 个）
         _recentHeartRates.value = (_recentHeartRates.value + heartRate).takeLast(recentHeartRateWindowSize)
@@ -445,22 +451,35 @@ class HeartRateViewModel @Inject constructor(
     /**
      * 计算统计数据
      */
+    private suspend fun refreshWindowStats() {
+        val now = System.currentTimeMillis()
+        val oneDayAgo = now - 24 * 60 * 60 * 1000L
+        val stats = heartRateRepository.getHeartRateStats(oneDayAgo, now)
+        if (stats.count <= 0) {
+            _heartRateStats.value = null
+            return
+        }
+        _heartRateStats.value = HeartRateStats(
+            avg = stats.avgHeartRate ?: 0.0,
+            max = stats.maxHeartRate ?: 0,
+            min = stats.minHeartRate ?: 0,
+            count = stats.count
+        )
+    }
+
     private fun calculateStats(entities: List<HeartRateEntity>) {
-        // 只统计过去24小时的数据，与图表窗口一致
         val oneDayAgo = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
         val recentEntities = entities.filter { it.timestamp >= oneDayAgo }
-
         if (recentEntities.isEmpty()) {
             _heartRateStats.value = null
             return
         }
-
-        val avg = recentEntities.map { it.heartRate }.average()
-        val max = recentEntities.maxOfOrNull { it.heartRate } ?: 0
-        val min = recentEntities.minOfOrNull { it.heartRate } ?: 0
-        val count = recentEntities.size
-
-        _heartRateStats.value = HeartRateStats(avg, max, min, count)
+        _heartRateStats.value = HeartRateStats(
+            avg = recentEntities.map { it.heartRate }.average(),
+            max = recentEntities.maxOfOrNull { it.heartRate } ?: 0,
+            min = recentEntities.minOfOrNull { it.heartRate } ?: 0,
+            count = recentEntities.size
+        )
     }
 
     /**

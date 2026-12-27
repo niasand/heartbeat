@@ -118,6 +118,81 @@ async function ensureSchema(db) {
       // Column or index already exists on upgraded databases.
     }
   }
+
+  await rebuildLegacyUniqueTables(db);
+}
+
+async function tableSql(db, name) {
+  const row = await db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?"
+  ).bind(name).first();
+  return row?.sql || "";
+}
+
+function hasLegacyUnique(sql, column) {
+  const compact = sql.replace(/\s+/g, "").toLowerCase();
+  return compact.includes(`unique(${column})`) && !compact.includes(`unique(user_id,${column})`);
+}
+
+async function rebuildLegacyUniqueTables(db) {
+  const heartSql = await tableSql(db, "heart_rates");
+  if (hasLegacyUnique(heartSql, "timestamp")) {
+    await db.batch([
+      db.prepare(`CREATE TABLE heart_rates_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL DEFAULT '',
+        timestamp INTEGER NOT NULL,
+        heart_rate INTEGER NOT NULL,
+        UNIQUE(user_id, timestamp)
+      )`),
+      db.prepare(`INSERT OR IGNORE INTO heart_rates_v2 (id, user_id, timestamp, heart_rate)
+        SELECT id, COALESCE(user_id, ''), timestamp, heart_rate FROM heart_rates`),
+      db.prepare("DROP TABLE heart_rates"),
+      db.prepare("ALTER TABLE heart_rates_v2 RENAME TO heart_rates"),
+    ]);
+  }
+
+  const timerSql = await tableSql(db, "timer_sessions");
+  if (hasLegacyUnique(timerSql, "timestamp")) {
+    await db.batch([
+      db.prepare(`CREATE TABLE timer_sessions_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL DEFAULT '',
+        timestamp INTEGER NOT NULL,
+        duration_seconds INTEGER NOT NULL,
+        tag TEXT,
+        UNIQUE(user_id, timestamp)
+      )`),
+      db.prepare(`INSERT OR IGNORE INTO timer_sessions_v2 (id, user_id, timestamp, duration_seconds, tag)
+        SELECT id, COALESCE(user_id, ''), timestamp, duration_seconds, tag FROM timer_sessions`),
+      db.prepare("DROP TABLE timer_sessions"),
+      db.prepare("ALTER TABLE timer_sessions_v2 RENAME TO timer_sessions"),
+    ]);
+  }
+
+  const alarmSql = await tableSql(db, "alarm_records");
+  if (hasLegacyUnique(alarmSql, "created_at")) {
+    await db.batch([
+      db.prepare(`CREATE TABLE alarm_records_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        target_time_millis INTEGER NOT NULL,
+        duration_seconds INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        status TEXT NOT NULL,
+        completed_at INTEGER,
+        updated_at INTEGER,
+        UNIQUE(user_id, created_at)
+      )`),
+      db.prepare(`INSERT OR IGNORE INTO alarm_records_v2
+        (id, user_id, created_at, target_time_millis, duration_seconds, label, status, completed_at, updated_at)
+        SELECT id, COALESCE(user_id, ''), created_at, target_time_millis, duration_seconds, label, status, completed_at, updated_at
+        FROM alarm_records`),
+      db.prepare("DROP TABLE alarm_records"),
+      db.prepare("ALTER TABLE alarm_records_v2 RENAME TO alarm_records"),
+    ]);
+  }
 }
 
 export default {

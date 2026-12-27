@@ -49,5 +49,8 @@ interface AlarmRecordDao {
     suspend fun getChangedSince(after: Long): List<AlarmRecordEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertAll(alarms: List<AlarmRecordEntity>)
+    suspend fun insertAll(alarms: List<AlarmRecordEntity>): List<Long>
+
+    @Query("SELECT * FROM alarm_records WHERE created_at > :after ORDER BY created_at ASC LIMIT :limit")
+    suspend fun getPageAfter(after: Long, limit: Int): List<AlarmRecordEntity>
 }

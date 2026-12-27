@@ -8,15 +8,13 @@ import com.heartratemonitor.data.entity.AlarmRecordEntity
 import com.heartratemonitor.data.entity.HeartRateEntity
 import com.heartratemonitor.data.entity.TimerSessionEntity
 import com.heartratemonitor.data.pref.PreferencesManager
+import com.heartratemonitor.util.SyncRetry
 import com.heartratemonitor.util.SyncWatermark
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Repository for syncing local Room data to Cloudflare D1
- * 同时支持本地 JSON 文件备份
- */
 @Singleton
 class SyncRepository @Inject constructor(
     private val heartRateDao: HeartRateDao,
@@ -28,68 +26,92 @@ class SyncRepository @Inject constructor(
 ) {
 
     suspend fun syncToCloud(): SyncResult {
-        val lastSyncTime = preferencesManager.lastSyncTimeFlow.first()
+        var lastSyncTime = preferencesManager.lastSyncTimeFlow.first()
 
         val heartRates = heartRateDao.getAfter(lastSyncTime)
         val timerSessions = timerSessionDao.getAfter(lastSyncTime)
         val alarmRecords = alarmRecordDao.getChangedSince(lastSyncTime)
 
         if (heartRates.isEmpty() && timerSessions.isEmpty() && alarmRecords.isEmpty()) {
-            createLocalBackup()
-            return SyncResult(
-                success = true,
-                syncedHeartRates = 0,
-                syncedTimerSessions = 0,
-                syncedAlarmRecords = 0
-            )
+            createLocalBackup(force = false)
+            return SyncResult(success = true)
         }
 
-        val request = SyncRequest(
-            heartRates = heartRates.map {
-                HeartRateRecord(timestamp = it.timestamp, heartRate = it.heartRate)
-            },
-            timerSessions = timerSessions.map {
-                TimerSessionRecord(timestamp = it.timestamp, durationSeconds = it.durationSeconds, tag = it.tag)
-            },
-            alarmRecords = alarmRecords.map {
-                AlarmRecordRecord(
-                    createdAt = it.createdAt,
-                    targetTimeMillis = it.targetTimeMillis,
-                    durationSeconds = it.durationSeconds,
-                    label = it.label,
-                    status = it.status,
-                    completedAt = it.completedAt
-                )
-            }
-        )
+        var syncedHR = 0
+        var syncedTS = 0
+        var syncedAlarm = 0
+        var failure: String? = null
 
-        val response = syncApiClient.syncData(request)
-        createLocalBackup()
+        val heartRateChunks = heartRates.chunked(SyncApiClient.BATCH_SIZE)
+        val timerChunks = timerSessions.chunked(SyncApiClient.BATCH_SIZE)
+        val alarmChunks = alarmRecords.chunked(SyncApiClient.BATCH_SIZE)
+        val rounds = maxOf(heartRateChunks.size, timerChunks.size, alarmChunks.size)
 
-        if (response.success) {
-            val uploadedTimestamps = buildList {
-                addAll(heartRates.map { it.timestamp })
-                addAll(timerSessions.map { it.timestamp })
-                addAll(alarmRecords.map { it.createdAt })
-                addAll(alarmRecords.mapNotNull { it.completedAt })
-            }
-            preferencesManager.saveLastSyncTime(
-                SyncWatermark.nextWatermark(lastSyncTime, uploadedTimestamps)
+        for (index in 0 until rounds) {
+            val hrChunk = heartRateChunks.getOrElse(index) { emptyList() }
+            val tsChunk = timerChunks.getOrElse(index) { emptyList() }
+            val alarmChunk = alarmChunks.getOrElse(index) { emptyList() }
+            if (hrChunk.isEmpty() && tsChunk.isEmpty() && alarmChunk.isEmpty()) continue
+
+            val request = SyncRequest(
+                heartRates = hrChunk.map { HeartRateRecord(it.timestamp, it.heartRate) },
+                timerSessions = tsChunk.map { TimerSessionRecord(it.timestamp, it.durationSeconds, it.tag) },
+                alarmRecords = alarmChunk.map {
+                    AlarmRecordRecord(
+                        createdAt = it.createdAt,
+                        targetTimeMillis = it.targetTimeMillis,
+                        durationSeconds = it.durationSeconds,
+                        label = it.label,
+                        status = it.status,
+                        completedAt = it.completedAt
+                    )
+                }
             )
+
+            val response = syncChunkWithRetry(request)
+            if (!response.success) {
+                failure = response.message ?: "Sync failed"
+                break
+            }
+
+            syncedHR += response.syncedHeartRates
+            syncedTS += response.syncedTimerSessions
+            syncedAlarm += response.syncedAlarmRecords
+
+            val uploaded = buildList {
+                addAll(hrChunk.map { it.timestamp })
+                addAll(tsChunk.map { it.timestamp })
+                addAll(alarmChunk.map { it.createdAt })
+                addAll(alarmChunk.mapNotNull { it.completedAt })
+            }
+            lastSyncTime = SyncWatermark.nextWatermark(lastSyncTime, uploaded)
+            preferencesManager.saveLastSyncTime(lastSyncTime)
         }
+
+        createLocalBackup(force = failure == null)
 
         return SyncResult(
-            success = response.success,
-            syncedHeartRates = response.syncedHeartRates,
-            syncedTimerSessions = response.syncedTimerSessions,
-            syncedAlarmRecords = response.syncedAlarmRecords,
-            error = response.message
+            success = failure == null,
+            syncedHeartRates = syncedHR,
+            syncedTimerSessions = syncedTS,
+            syncedAlarmRecords = syncedAlarm,
+            error = failure
         )
     }
 
-    /**
-     * 恢复数据：合并本地备份与云端数据，避免旧本地备份盖住云端新记录。
-     */
+    private suspend fun syncChunkWithRetry(request: SyncRequest): SyncResponse {
+        var last = SyncResponse(success = false, message = "Sync failed")
+        repeat(SyncRetry.MAX_ATTEMPTS) { attemptIndex ->
+            last = syncApiClient.syncData(request)
+            if (last.success) return last
+            if (!SyncRetry.isRetryable(last.message) || attemptIndex == SyncRetry.MAX_ATTEMPTS - 1) {
+                return last
+            }
+            delay(SyncRetry.backoffMs(attemptIndex + 1))
+        }
+        return last
+    }
+
     suspend fun restoreFromBackup(): RestoreResult {
         val localData = if (localBackupManager.hasLocalBackup()) {
             localBackupManager.readLocalBackup()
@@ -109,7 +131,7 @@ class SyncRepository @Inject constructor(
         )
 
         if (cloudResult.success || localData != null) {
-            createLocalBackup()
+            createLocalBackup(force = true)
             return merged.copy(
                 success = true,
                 error = if (cloudResult.success) null else cloudResult.error
@@ -129,10 +151,7 @@ class SyncRepository @Inject constructor(
 
         val response = syncApiClient.fetchData()
         if (!response.success) {
-            return RestoreResult(
-                success = false,
-                error = response.message ?: "Fetch failed"
-            )
+            return RestoreResult(success = false, error = response.message ?: "Fetch failed")
         }
 
         cloudHeartRates = response.heartRates.map {
@@ -165,35 +184,27 @@ class SyncRepository @Inject constructor(
         backupTimerSessions: List<TimerSessionEntity>,
         backupAlarmRecords: List<AlarmRecordEntity>
     ): RestoreResult {
-        val existingHrTimestamps = heartRateDao.getAllTimestamps().toSet()
-        val existingTsTimestamps = timerSessionDao.getAllTimestamps().toSet()
-        val existingAlarmCreatedAts = alarmRecordDao.getAllTimestamps().toSet()
-
-        val newHeartRates = backupHeartRates
-            .distinctBy { it.timestamp }
-            .filter { it.timestamp !in existingHrTimestamps }
-        val newTimerSessions = backupTimerSessions
-            .distinctBy { it.timestamp }
-            .filter { it.timestamp !in existingTsTimestamps }
-        val newAlarmRecords = backupAlarmRecords
-            .distinctBy { it.createdAt }
-            .filter { it.createdAt !in existingAlarmCreatedAts }
-
-        if (newHeartRates.isNotEmpty()) {
-            heartRateDao.insertAll(newHeartRates)
+        val hrInserted = if (backupHeartRates.isEmpty()) {
+            emptyList()
+        } else {
+            heartRateDao.insertAll(backupHeartRates.distinctBy { it.timestamp })
         }
-        if (newTimerSessions.isNotEmpty()) {
-            timerSessionDao.insertAll(newTimerSessions)
+        val tsInserted = if (backupTimerSessions.isEmpty()) {
+            emptyList()
+        } else {
+            timerSessionDao.insertAll(backupTimerSessions.distinctBy { it.timestamp })
         }
-        if (newAlarmRecords.isNotEmpty()) {
-            alarmRecordDao.insertAll(newAlarmRecords)
+        val alarmInserted = if (backupAlarmRecords.isEmpty()) {
+            emptyList()
+        } else {
+            alarmRecordDao.insertAll(backupAlarmRecords.distinctBy { it.createdAt })
         }
 
         return RestoreResult(
             success = true,
-            restoredHeartRates = newHeartRates.size,
-            restoredTimerSessions = newTimerSessions.size,
-            restoredAlarmRecords = newAlarmRecords.size
+            restoredHeartRates = hrInserted.count { it != -1L },
+            restoredTimerSessions = tsInserted.count { it != -1L },
+            restoredAlarmRecords = alarmInserted.count { it != -1L }
         )
     }
 
@@ -201,12 +212,14 @@ class SyncRepository @Inject constructor(
 
     fun getLocalBackupTime(): String? = localBackupManager.getBackupTimeString()
 
-    private suspend fun createLocalBackup() {
+    private suspend fun createLocalBackup(force: Boolean) {
         try {
-            val allHeartRates = heartRateDao.getAllSync()
-            val allTimerSessions = timerSessionDao.getAllSync()
-            val allAlarmRecords = alarmRecordDao.getAllSync()
-            localBackupManager.createBackup(allHeartRates, allTimerSessions, allAlarmRecords)
+            localBackupManager.createBackupPaged(
+                heartRateDao = heartRateDao,
+                timerSessionDao = timerSessionDao,
+                alarmRecordDao = alarmRecordDao,
+                force = force
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create local backup", e)
         }

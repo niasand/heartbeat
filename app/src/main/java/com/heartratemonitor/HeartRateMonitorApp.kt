@@ -15,4 +15,11 @@ class HeartRateMonitorApp : Application() {
         super.onCreate()
         heartRateIngestor.start()
     }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        kotlinx.coroutines.runBlocking {
+            heartRateIngestor.flush()
+        }
+    }
 }

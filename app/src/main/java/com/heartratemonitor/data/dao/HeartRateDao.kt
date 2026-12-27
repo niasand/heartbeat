@@ -16,14 +16,14 @@ interface HeartRateDao {
     /**
      * 插入心率数据
      */
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(heartRate: HeartRateEntity)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(heartRate: HeartRateEntity): Long
 
     /**
      * 批量插入心率数据
      */
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAll(heartRates: List<HeartRateEntity>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(heartRates: List<HeartRateEntity>): List<Long>
 
     /**
      * 获取所有心率数据，按时间降序
@@ -95,6 +95,9 @@ interface HeartRateDao {
      */
     @Query("SELECT * FROM heart_rates WHERE timestamp > :afterTimestamp ORDER BY timestamp ASC")
     suspend fun getAfter(afterTimestamp: Long): List<HeartRateEntity>
+
+    @Query("SELECT * FROM heart_rates WHERE timestamp > :afterTimestamp ORDER BY timestamp ASC LIMIT :limit")
+    suspend fun getPageAfter(afterTimestamp: Long, limit: Int): List<HeartRateEntity>
 
     /**
      * 按日期聚合心率统计（过去N天）

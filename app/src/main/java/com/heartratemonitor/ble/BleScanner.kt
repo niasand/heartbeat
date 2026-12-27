@@ -3,20 +3,21 @@ package com.heartratemonitor.ble
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
-import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelUuid
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
  * BLE扫描器
- * 负责扫描附近的心率带设备
+ * 先按 Heart Rate Service UUID 过滤扫描，无结果再短时宽扫。
  */
 class BleScanner(private val context: Context) {
 
@@ -25,12 +26,20 @@ class BleScanner(private val context: Context) {
     private val bluetoothAdapter: BluetoothAdapter?
         get() = bluetoothManager.adapter
 
-    private val bluetoothLeScanner: BluetoothLeScanner?
+    private val bluetoothLeScanner
         get() = bluetoothAdapter?.bluetoothLeScanner
 
     @Volatile
     private var isScanning = false
+    @Volatile
+    private var fallbackScan = false
     private val timeoutHandler = Handler(Looper.getMainLooper())
+    private val fallbackRunnable = Runnable {
+        if (isScanning && _devices.value.isEmpty()) {
+            Log.d(TAG, "No UUID matches, falling back to balanced wide scan")
+            startWideScan()
+        }
+    }
     private val timeoutRunnable = Runnable {
         Log.d(TAG, "Scan timeout reached, stopping scan")
         stopScan()
@@ -61,6 +70,7 @@ class BleScanner(private val context: Context) {
             Log.e(TAG, "Scan failed with error: $errorCode")
             isScanning = false
             timeoutHandler.removeCallbacks(timeoutRunnable)
+            timeoutHandler.removeCallbacks(fallbackRunnable)
             _scanState.value = ScanState.ERROR("扫描失败: $errorCode")
         }
     }
@@ -86,23 +96,26 @@ class BleScanner(private val context: Context) {
 
         bluetoothLeScanner?.let { scanner ->
             _devices.value = emptySet()
-
+            fallbackScan = false
             val scanSettings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
                 .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
                 .build()
-
-            // Hardware UUID filters miss straps that only expose 0x180D after connect.
-            // Keep an unfiltered scan, then accept devices that advertise the Heart Rate
-            // service or match the known name list.
+            val filters = listOf(
+                ScanFilter.Builder()
+                    .setServiceUuid(ParcelUuid(HeartRateData.HEART_RATE_SERVICE_UUID))
+                    .build()
+            )
             try {
-                scanner.startScan(null, scanSettings, scanCallback)
+                scanner.startScan(filters, scanSettings, scanCallback)
                 isScanning = true
                 _scanState.value = ScanState.SCANNING
                 timeoutHandler.removeCallbacks(timeoutRunnable)
+                timeoutHandler.removeCallbacks(fallbackRunnable)
+                timeoutHandler.postDelayed(fallbackRunnable, FILTERED_SCAN_MS)
                 timeoutHandler.postDelayed(timeoutRunnable, SCAN_TIMEOUT_MS)
-                Log.d(TAG, "Started scanning for heart rate devices")
+                Log.d(TAG, "Started filtered heart rate scan")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start scan", e)
                 _scanState.value = ScanState.ERROR("启动扫描失败: ${e.message}")
@@ -114,14 +127,38 @@ class BleScanner(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    private fun startWideScan() {
+        val scanner = bluetoothLeScanner ?: return
+        try {
+            scanner.stopScan(scanCallback)
+        } catch (_: Exception) {
+        }
+        val scanSettings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            .build()
+        try {
+            fallbackScan = true
+            scanner.startScan(null, scanSettings, scanCallback)
+            Log.d(TAG, "Started balanced wide scan")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start wide scan", e)
+            _scanState.value = ScanState.ERROR("启动扫描失败: ${e.message}")
+            isScanning = false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     fun stopScan() {
         timeoutHandler.removeCallbacks(timeoutRunnable)
+        timeoutHandler.removeCallbacks(fallbackRunnable)
         if (!isScanning) {
             return
         }
 
         bluetoothLeScanner?.stopScan(scanCallback)
         isScanning = false
+        fallbackScan = false
         _scanState.value = ScanState.IDLE
         Log.d(TAG, "Stopped scanning")
     }
@@ -132,6 +169,7 @@ class BleScanner(private val context: Context) {
 
     companion object {
         private const val TAG = "BleScanner"
+        const val FILTERED_SCAN_MS = 8_000L
         const val SCAN_TIMEOUT_MS = 15_000L
     }
 }

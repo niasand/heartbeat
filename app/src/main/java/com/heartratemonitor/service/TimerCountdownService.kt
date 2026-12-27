@@ -25,6 +25,7 @@ import com.heartratemonitor.data.pref.PreferencesManager
 import com.heartratemonitor.data.repository.AlarmRecordRepository
 import com.heartratemonitor.data.repository.TimerSessionRepository
 import com.heartratemonitor.ui.MainActivity
+import com.heartratemonitor.util.NotificationThrottle
 import com.heartratemonitor.util.TimerCompletionGuard
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -113,6 +114,7 @@ class TimerCountdownService : Service() {
     private var alarmPendingIntent: PendingIntent? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var lastTimerNotificationAt = 0L
 
     inner class LocalBinder : Binder() {
         fun getService(): TimerCountdownService = this@TimerCountdownService
@@ -482,7 +484,12 @@ class TimerCountdownService : Service() {
         )
     }
 
-    private fun updateRunningNotification() {
+    private fun updateRunningNotification(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!NotificationThrottle.shouldUpdateTimer(now, lastTimerNotificationAt, force)) {
+            return
+        }
+        lastTimerNotificationAt = now
         try {
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, createRunningNotification())

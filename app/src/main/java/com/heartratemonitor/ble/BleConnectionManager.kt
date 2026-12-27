@@ -37,7 +37,7 @@ class BleConnectionManager(private val context: Context) {
     private var lastConnectedDeviceAddress: String? = null
     private var autoReconnectEnabled = true
     private var isAutoReconnecting = false
-    private val maxReconnectAttempts = 100
+    private val maxReconnectAttempts = 10
     private var reconnectAttempts = 0
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.DISCONNECTED)

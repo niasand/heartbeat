@@ -26,6 +26,11 @@ class HeartRateRepository @Inject constructor(
         heartRateDao.insert(entity)
     }
 
+    suspend fun saveHeartRates(samples: List<HeartRateEntity>) {
+        if (samples.isEmpty()) return
+        heartRateDao.insertAll(samples)
+    }
+
     /**
      * 获取所有心率数据
      */
