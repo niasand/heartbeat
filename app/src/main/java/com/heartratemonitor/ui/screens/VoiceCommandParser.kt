@@ -219,7 +219,7 @@ object VoiceCommandParser {
         val model: String,
         val messages: List<Message>,
         val temperature: Double,
-        val maxTokens: Int
+        @SerializedName("max_tokens") val maxTokens: Int
     )
 
     data class Message(

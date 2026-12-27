@@ -34,7 +34,7 @@ import java.util.Locale
  */
 @Composable
 fun HeartRateHistoryScreen(viewModel: HeartRateViewModel = viewModel()) {
-    // 1. 获取所有数据（用于图表）
+    // 1. 获取最近时间窗内的心率（用于图表和列表）
     val allHeartRateHistory by viewModel.heartRateHistory.collectAsState()
 
     // 严格递增版本号，每次保存心率时 +1

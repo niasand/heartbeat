@@ -8,6 +8,7 @@ import com.heartratemonitor.data.entity.AlarmRecordEntity
 import com.heartratemonitor.data.entity.HeartRateEntity
 import com.heartratemonitor.data.entity.TimerSessionEntity
 import com.heartratemonitor.data.pref.PreferencesManager
+import com.heartratemonitor.util.SyncWatermark
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -26,20 +27,14 @@ class SyncRepository @Inject constructor(
     private val localBackupManager: LocalBackupManager
 ) {
 
-    /**
-     * 同步到云端 + 本地备份
-     * 两个操作独立执行，互不影响
-     */
     suspend fun syncToCloud(): SyncResult {
         val lastSyncTime = preferencesManager.lastSyncTimeFlow.first()
 
-        // 读取需要同步的数据
         val heartRates = heartRateDao.getAfter(lastSyncTime)
         val timerSessions = timerSessionDao.getAfter(lastSyncTime)
-        val alarmRecords = alarmRecordDao.getAfterSync(lastSyncTime)
+        val alarmRecords = alarmRecordDao.getChangedSince(lastSyncTime)
 
         if (heartRates.isEmpty() && timerSessions.isEmpty() && alarmRecords.isEmpty()) {
-            // 即使没有增量数据，也创建一次完整本地备份
             createLocalBackup()
             return SyncResult(
                 success = true,
@@ -49,7 +44,6 @@ class SyncRepository @Inject constructor(
             )
         }
 
-        // 同步到云端
         val request = SyncRequest(
             heartRates = heartRates.map {
                 HeartRateRecord(timestamp = it.timestamp, heartRate = it.heartRate)
@@ -70,12 +64,18 @@ class SyncRepository @Inject constructor(
         )
 
         val response = syncApiClient.syncData(request)
-
-        // 创建本地备份（无论云端同步成功与否）
         createLocalBackup()
 
         if (response.success) {
-            preferencesManager.saveLastSyncTime(System.currentTimeMillis())
+            val uploadedTimestamps = buildList {
+                addAll(heartRates.map { it.timestamp })
+                addAll(timerSessions.map { it.timestamp })
+                addAll(alarmRecords.map { it.createdAt })
+                addAll(alarmRecords.mapNotNull { it.completedAt })
+            }
+            preferencesManager.saveLastSyncTime(
+                SyncWatermark.nextWatermark(lastSyncTime, uploadedTimestamps)
+            )
         }
 
         return SyncResult(
@@ -88,30 +88,46 @@ class SyncRepository @Inject constructor(
     }
 
     /**
-     * 恢复数据：优先从本地备份恢复，本地无备份则从云端恢复
-     * 按 timestamp 去重合并，已有数据不会被覆盖
+     * 恢复数据：合并本地备份与云端数据，避免旧本地备份盖住云端新记录。
      */
     suspend fun restoreFromBackup(): RestoreResult {
-        // 优先尝试本地备份
-        if (localBackupManager.hasLocalBackup()) {
-            Log.d(TAG, "Restoring from local backup")
-            val data = localBackupManager.readLocalBackup()
-            if (data != null) {
-                return mergeAndInsert(data.heartRates, data.timerSessions, data.alarms)
-            }
+        val localData = if (localBackupManager.hasLocalBackup()) {
+            localBackupManager.readLocalBackup()
+        } else {
+            null
+        }
+        val cloudResult = restoreFromCloud()
+
+        if (localData == null && !cloudResult.success) {
+            return cloudResult
         }
 
-        // 本地无备份，从云端恢复
-        Log.d(TAG, "No local backup, restoring from cloud")
-        return restoreFromCloud()
+        val merged = mergeAndInsert(
+            backupHeartRates = (localData?.heartRates ?: emptyList()) + cloudHeartRates,
+            backupTimerSessions = (localData?.timerSessions ?: emptyList()) + cloudTimerSessions,
+            backupAlarmRecords = (localData?.alarms ?: emptyList()) + cloudAlarmRecords
+        )
+
+        if (cloudResult.success || localData != null) {
+            createLocalBackup()
+            return merged.copy(
+                success = true,
+                error = if (cloudResult.success) null else cloudResult.error
+            )
+        }
+        return merged
     }
 
-    /**
-     * 从云端恢复
-     */
-    private suspend fun restoreFromCloud(): RestoreResult {
-        val response = syncApiClient.fetchData()
+    private var cloudHeartRates: List<HeartRateEntity> = emptyList()
+    private var cloudTimerSessions: List<TimerSessionEntity> = emptyList()
+    private var cloudAlarmRecords: List<AlarmRecordEntity> = emptyList()
 
+    private suspend fun restoreFromCloud(): RestoreResult {
+        cloudHeartRates = emptyList()
+        cloudTimerSessions = emptyList()
+        cloudAlarmRecords = emptyList()
+
+        val response = syncApiClient.fetchData()
         if (!response.success) {
             return RestoreResult(
                 success = false,
@@ -119,13 +135,13 @@ class SyncRepository @Inject constructor(
             )
         }
 
-        val hrEntities = response.heartRates.map {
+        cloudHeartRates = response.heartRates.map {
             HeartRateEntity(timestamp = it.timestamp, heartRate = it.heart_rate)
         }
-        val tsEntities = response.timerSessions.map {
+        cloudTimerSessions = response.timerSessions.map {
             TimerSessionEntity(timestamp = it.timestamp, durationSeconds = it.duration_seconds, tag = it.tag)
         }
-        val alarmEntities = response.alarmRecords.map {
+        cloudAlarmRecords = response.alarmRecords.map {
             AlarmRecordEntity(
                 createdAt = it.created_at,
                 targetTimeMillis = it.target_time_millis,
@@ -136,31 +152,32 @@ class SyncRepository @Inject constructor(
             )
         }
 
-        val result = mergeAndInsert(hrEntities, tsEntities, alarmEntities)
-
-        // 云端恢复后，同时创建本地备份
-        createLocalBackup()
-
-        return result
+        return RestoreResult(
+            success = true,
+            restoredHeartRates = cloudHeartRates.size,
+            restoredTimerSessions = cloudTimerSessions.size,
+            restoredAlarmRecords = cloudAlarmRecords.size
+        )
     }
 
-    /**
-     * 按 timestamp 去重合并插入：只插入本地不存在的记录
-     */
     private suspend fun mergeAndInsert(
         backupHeartRates: List<HeartRateEntity>,
         backupTimerSessions: List<TimerSessionEntity>,
         backupAlarmRecords: List<AlarmRecordEntity>
     ): RestoreResult {
-        // 查询本地已有的 timestamp / created_at
         val existingHrTimestamps = heartRateDao.getAllTimestamps().toSet()
         val existingTsTimestamps = timerSessionDao.getAllTimestamps().toSet()
         val existingAlarmCreatedAts = alarmRecordDao.getAllTimestamps().toSet()
 
-        // 过滤掉已存在的记录
-        val newHeartRates = backupHeartRates.filter { it.timestamp !in existingHrTimestamps }
-        val newTimerSessions = backupTimerSessions.filter { it.timestamp !in existingTsTimestamps }
-        val newAlarmRecords = backupAlarmRecords.filter { it.createdAt !in existingAlarmCreatedAts }
+        val newHeartRates = backupHeartRates
+            .distinctBy { it.timestamp }
+            .filter { it.timestamp !in existingHrTimestamps }
+        val newTimerSessions = backupTimerSessions
+            .distinctBy { it.timestamp }
+            .filter { it.timestamp !in existingTsTimestamps }
+        val newAlarmRecords = backupAlarmRecords
+            .distinctBy { it.createdAt }
+            .filter { it.createdAt !in existingAlarmCreatedAts }
 
         if (newHeartRates.isNotEmpty()) {
             heartRateDao.insertAll(newHeartRates)
@@ -180,19 +197,10 @@ class SyncRepository @Inject constructor(
         )
     }
 
-    /**
-     * 检查是否有本地备份
-     */
     fun hasLocalBackup(): Boolean = localBackupManager.hasLocalBackup()
 
-    /**
-     * 获取本地备份时间字符串
-     */
     fun getLocalBackupTime(): String? = localBackupManager.getBackupTimeString()
 
-    /**
-     * 创建本地备份（读取全部数据写入 JSON）
-     */
     private suspend fun createLocalBackup() {
         try {
             val allHeartRates = heartRateDao.getAllSync()
@@ -204,10 +212,6 @@ class SyncRepository @Inject constructor(
         }
     }
 
-    /**
-     * Delete records from cloud (D1).
-     * timestamps target timer_sessions; alarmCreatedAts target alarm_records.
-     */
     suspend fun deleteFromCloud(
         timestamps: List<Long> = emptyList(),
         alarmCreatedAts: List<Long> = emptyList()

@@ -39,6 +39,15 @@ interface AlarmRecordDao {
     @Query("SELECT * FROM alarm_records WHERE created_at > :after")
     suspend fun getAfterSync(after: Long): List<AlarmRecordEntity>
 
+    @Query(
+        """
+        SELECT * FROM alarm_records
+        WHERE created_at > :after
+           OR (completed_at IS NOT NULL AND completed_at > :after)
+        """
+    )
+    suspend fun getChangedSince(after: Long): List<AlarmRecordEntity>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(alarms: List<AlarmRecordEntity>)
 }

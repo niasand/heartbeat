@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.combine
 import com.heartratemonitor.ble.DeviceInfo
 import com.heartratemonitor.ble.ConnectionState
 import com.heartratemonitor.ble.AutoReconnectState
+import com.heartratemonitor.util.HeartRateValidator
+import com.heartratemonitor.util.ThresholdValidator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -155,6 +157,12 @@ class HeartRateViewModel @Inject constructor(
         null
     )
 
+    val syncToken: StateFlow<String?> = preferencesManager.syncTokenFlow.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        null
+    )
+
     val timerSessionHistory: StateFlow<List<TimerSessionEntity>> = timerSessionRepository.getAllSessions().stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
@@ -285,9 +293,10 @@ class HeartRateViewModel @Inject constructor(
     )
 
     init {
-        // 加载所有历史心率数据（限制条数）
+        // 只加载最近时间窗内的心率，避免每次插入都把全表读进内存
         viewModelScope.launch {
-            heartRateRepository.getAllHeartRates().collect { entities ->
+            val since = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            heartRateRepository.getRecentSince(since, 600).collect { entities ->
                 _heartRateHistory.value = entities
                 calculateStats(entities)
             }
@@ -320,10 +329,10 @@ class HeartRateViewModel @Inject constructor(
             }
         }
 
-        // 加载过去7天的每日心率统计（随数据变化自动刷新）
+        // 加载过去7天的每日心率统计（随最近样本变化自动刷新）
         viewModelScope.launch {
-            heartRateRepository.getAllHeartRates().collect {
-                val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000
+            val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000
+            heartRateRepository.getRecentSince(sevenDaysAgo, 1).collect {
                 _dailyStats.value = heartRateRepository.getDailyStats(sevenDaysAgo)
             }
         }
@@ -414,9 +423,7 @@ class HeartRateViewModel @Inject constructor(
     fun updateCurrentHeartRate(heartRate: Int) {
         // 校验心率数据有效性：心率不能为0，也不能超过300
         // 正常人体心率范围约为40-220 BPM，允许一定的容差
-        val isValidHeartRate = heartRate in 30..300
-
-        if (!isValidHeartRate) {
+        if (!HeartRateValidator.isValid(heartRate)) {
             Log.w("HeartRateViewModel", "Invalid heart rate value: $heartRate, ignoring")
             return
         }
@@ -426,11 +433,6 @@ class HeartRateViewModel @Inject constructor(
 
         // 维护最近样本滑动窗口（保留最近 windowSize 个）
         _recentHeartRates.value = (_recentHeartRates.value + heartRate).takeLast(recentHeartRateWindowSize)
-
-        // 保存到数据库
-        viewModelScope.launch {
-            heartRateRepository.saveHeartRate(heartRate)
-        }
     }
 
     /**
@@ -464,19 +466,34 @@ class HeartRateViewModel @Inject constructor(
     /**
      * 保存高心率阈值
      */
-    fun saveHighThreshold(value: Int) {
-        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+    fun saveHighThreshold(value: Int): Boolean {
+        val low = lowThreshold.value
+        if (!ThresholdValidator.isValidRange(low, value)) return false
+        viewModelScope.launch {
             preferencesManager.saveHighThreshold(value)
         }
+        return true
     }
 
     /**
      * 保存低心率阈值
      */
-    fun saveLowThreshold(value: Int) {
-        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+    fun saveLowThreshold(value: Int): Boolean {
+        val high = highThreshold.value
+        if (!ThresholdValidator.isValidRange(value, high)) return false
+        viewModelScope.launch {
             preferencesManager.saveLowThreshold(value)
         }
+        return true
+    }
+
+    fun saveThresholds(low: Int, high: Int): Boolean {
+        if (!ThresholdValidator.isValidRange(low, high)) return false
+        viewModelScope.launch {
+            preferencesManager.saveLowThreshold(low)
+            preferencesManager.saveHighThreshold(high)
+        }
+        return true
     }
 
     /**
@@ -532,7 +549,7 @@ class HeartRateViewModel @Inject constructor(
      * 保存主题颜色
      */
     fun saveThemeColor(value: String) {
-        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch {
             preferencesManager.saveThemeColor(value)
         }
     }
@@ -553,7 +570,7 @@ class HeartRateViewModel @Inject constructor(
      * 保存倒计时铃声 URI
      */
     fun saveTimerSoundUri(value: String) {
-        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch {
             preferencesManager.saveTimerSoundUri(value)
         }
     }
@@ -562,8 +579,14 @@ class HeartRateViewModel @Inject constructor(
      * 保存硅基流动 API Key
      */
     fun saveSiliconFlowApiKey(value: String) {
-        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch {
             preferencesManager.saveSiliconFlowApiKey(value)
+        }
+    }
+
+    fun saveSyncToken(value: String) {
+        viewModelScope.launch {
+            preferencesManager.saveSyncToken(value)
         }
     }
 
@@ -637,7 +660,7 @@ class HeartRateViewModel @Inject constructor(
     fun getHeartRatesBetween(startTime: Long, endTime: Long) {
         viewModelScope.launch {
             heartRateRepository.getHeartRatesBetween(startTime, endTime).collect { entities ->
-                _heartRateHistory.value = entities
+                _heartRateHistory.value = entities.take(600)
                 calculateStats(entities)
             }
         }
@@ -649,7 +672,7 @@ class HeartRateViewModel @Inject constructor(
     fun saveHeartbeatSoundEnabled(value: Boolean) {
         isBeepEnabled = value
         bleConnectionManager.setBeepEnabled(value)
-        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch {
             preferencesManager.saveHeartbeatSoundEnabled(value)
         }
     }
@@ -709,21 +732,29 @@ class HeartRateViewModel @Inject constructor(
         val intent = Intent(context, TimerCountdownService::class.java).apply {
             action = TimerCountdownService.ACTION_PAUSE
         }
-        context.startService(intent)
+        startTimerServiceIntent(intent)
     }
 
     fun resumeTimerService() {
         val intent = Intent(context, TimerCountdownService::class.java).apply {
             action = TimerCountdownService.ACTION_RESUME
         }
-        context.startService(intent)
+        startTimerServiceIntent(intent)
     }
 
     fun stopTimerService() {
         val intent = Intent(context, TimerCountdownService::class.java).apply {
             action = TimerCountdownService.ACTION_STOP
         }
-        context.startService(intent)
+        startTimerServiceIntent(intent)
+    }
+
+    private fun startTimerServiceIntent(intent: Intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
     }
 
     override fun onCleared() {

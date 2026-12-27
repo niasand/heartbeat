@@ -27,7 +27,10 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
  * 使用DataStore保存用户配置
  */
 @Singleton
-class PreferencesManager @Inject constructor(@ApplicationContext context: Context) {
+class PreferencesManager @Inject constructor(
+    @ApplicationContext context: Context,
+    private val secureCredentialStore: SecureCredentialStore
+) {
 
     private val dataStore = context.dataStore
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -131,9 +134,9 @@ class PreferencesManager @Inject constructor(@ApplicationContext context: Contex
     /**
      * 获取硅基流动 API Key
      */
-    val siliconFlowApiKeyFlow: Flow<String?> = dataStore.data.map { preferences ->
-        preferences[SILICONFLOW_API_KEY]
-    }
+    val siliconFlowApiKeyFlow: Flow<String?> = secureCredentialStore.siliconFlowApiKeyFlow
+
+    val syncTokenFlow: Flow<String?> = secureCredentialStore.syncTokenFlow
 
     /**
      * 获取最近使用的倒计时标签列表（逗号分隔解析）
@@ -167,6 +170,16 @@ class PreferencesManager @Inject constructor(@ApplicationContext context: Contex
                 _cachedTimerSoundUri = it
             }
         }
+        scope.launch {
+            dataStore.data.collect { preferences ->
+                val legacy = preferences[SILICONFLOW_API_KEY]
+                if (!legacy.isNullOrBlank()) {
+                    secureCredentialStore.migrateLegacySiliconFlowApiKey(legacy)
+                    dataStore.edit { it.remove(SILICONFLOW_API_KEY) }
+                }
+            }
+        }
+        secureCredentialStore.getOrCreateDeviceId()
     }
 
     /**
@@ -236,10 +249,19 @@ class PreferencesManager @Inject constructor(@ApplicationContext context: Contex
      * 保存硅基流动 API Key
      */
     suspend fun saveSiliconFlowApiKey(value: String) {
+        secureCredentialStore.saveSiliconFlowApiKey(value)
         dataStore.edit { preferences ->
-            preferences[SILICONFLOW_API_KEY] = value
+            preferences.remove(SILICONFLOW_API_KEY)
         }
     }
+
+    suspend fun saveSyncToken(value: String) {
+        secureCredentialStore.saveSyncToken(value)
+    }
+
+    fun getSyncToken(): String? = secureCredentialStore.getSyncToken()
+
+    fun getSyncDeviceId(): String = secureCredentialStore.getOrCreateDeviceId()
 
     /**
      * 保存最近使用的倒计时标签列表（逗号分隔序列化）

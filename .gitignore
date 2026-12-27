@@ -18,6 +18,9 @@ gen/
 out/
 release/
 .wrangler/
+worker/.wrangler/
+.codegraph/
+keystore.properties
 
 # Gradle files
 .gradle/

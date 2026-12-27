@@ -31,6 +31,9 @@ interface HeartRateDao {
     @Query("SELECT * FROM heart_rates ORDER BY timestamp DESC")
     fun getAllHeartRates(): Flow<List<HeartRateEntity>>
 
+    @Query("SELECT * FROM heart_rates WHERE timestamp >= :sinceTimestamp ORDER BY timestamp DESC LIMIT :limit")
+    fun getRecentSince(sinceTimestamp: Long, limit: Int): Flow<List<HeartRateEntity>>
+
     /**
      * 获取指定时间范围内的心率数据，按时间降序
      */

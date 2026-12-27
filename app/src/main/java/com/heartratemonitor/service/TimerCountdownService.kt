@@ -7,10 +7,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -27,18 +25,18 @@ import com.heartratemonitor.data.pref.PreferencesManager
 import com.heartratemonitor.data.repository.AlarmRecordRepository
 import com.heartratemonitor.data.repository.TimerSessionRepository
 import com.heartratemonitor.ui.MainActivity
+import com.heartratemonitor.util.TimerCompletionGuard
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 /**
@@ -53,16 +51,19 @@ class TimerCountdownService : Service() {
     companion object {
         private const val TAG = "TimerCountdown"
         const val CHANNEL_ID = "timer_countdown_channel"
+        const val ALERT_CHANNEL_ID = "timer_countdown_alert_channel"
         const val NOTIFICATION_ID = 2
         const val ACTION_START = "com.heartratemonitor.timer.START"
         const val ACTION_PAUSE = "com.heartratemonitor.timer.PAUSE"
         const val ACTION_RESUME = "com.heartratemonitor.timer.RESUME"
         const val ACTION_STOP = "com.heartratemonitor.timer.STOP"
-        private const val ACTION_ALARM_FIRE = "com.heartratemonitor.timer.ALARM_FIRE"
+        const val ACTION_ALARM_FIRE = "com.heartratemonitor.timer.ALARM_FIRE"
         const val EXTRA_TOTAL_SECONDS = "extra_total_seconds"
         const val EXTRA_TAG = "extra_tag"
         const val EXTRA_ALARM_RECORD_ID = "extra_alarm_record_id"
-        private const val WAKE_LOCK_TIMEOUT_MS = 10_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 15_000L
+        private const val MAX_SOUND_WAIT_MS = 15_000L
+        private const val PREFS = "timer_countdown_state"
     }
 
     sealed class TimerServiceState {
@@ -98,6 +99,7 @@ class TimerCountdownService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val binder = LocalBinder()
+    private val completionGuard = TimerCompletionGuard()
 
     private val _serviceState = MutableStateFlow<TimerServiceState>(TimerServiceState.IDLE)
     val serviceState: StateFlow<TimerServiceState> = _serviceState
@@ -111,34 +113,23 @@ class TimerCountdownService : Service() {
     private var alarmPendingIntent: PendingIntent? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaPlayer: MediaPlayer? = null
-    @Volatile private var isCompleted = false
 
     inner class LocalBinder : Binder() {
         fun getService(): TimerCountdownService = this@TimerCountdownService
     }
 
-    private val alarmReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Alarm fired — triggering completion")
-            if (_serviceState.value is TimerServiceState.RUNNING) {
-                onTimerComplete()
-            }
-        }
-    }
-
-    // region Lifecycle
-
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         mediaPlayer = MediaPlayer()
-        registerReceiver(alarmReceiver, IntentFilter(ACTION_ALARM_FIRE), RECEIVER_NOT_EXPORTED)
+        restorePersistedState()
         Log.d(TAG, "Service created")
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundSafely(createRunningNotification())
         when (intent?.action) {
             ACTION_START -> {
                 val seconds = intent.getIntExtra(EXTRA_TOTAL_SECONDS, 0)
@@ -149,24 +140,31 @@ class TimerCountdownService : Service() {
             ACTION_PAUSE -> pauseCountdown()
             ACTION_RESUME -> resumeCountdown()
             ACTION_STOP -> stopCountdown()
+            ACTION_ALARM_FIRE -> {
+                if (_serviceState.value is TimerServiceState.RUNNING || endTimeMs > 0L) {
+                    onTimerComplete()
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+            null -> {
+                if (_serviceState.value is TimerServiceState.RUNNING) {
+                    startTickLoop()
+                }
+            }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
         Log.d(TAG, "Service destroying")
         countdownJob?.cancel()
-        cancelExactAlarm()
         releaseWakeLock()
         try { mediaPlayer?.release() } catch (_: Exception) {}
-        try { unregisterReceiver(alarmReceiver) } catch (_: Exception) {}
         serviceScope.cancel()
     }
-
-    // endregion
-
-    // region Countdown control
 
     private fun startCountdown(totalSecs: Int, timerTag: String?, recordId: Long?) {
         val previousAlarmRecordId = alarmRecordId
@@ -177,7 +175,7 @@ class TimerCountdownService : Service() {
                 alarmRecordRepository.markCanceled(previousAlarmRecordId)
             }
         }
-        isCompleted = false
+        completionGuard.reset()
 
         this.totalSeconds = totalSecs
         this.remainingSeconds = totalSecs
@@ -186,14 +184,14 @@ class TimerCountdownService : Service() {
         this.endTimeMs = System.currentTimeMillis() + totalSecs.toLong() * 1000L
 
         _serviceState.value = TimerServiceState.RUNNING(totalSeconds, remainingSeconds, endTimeMs, tag, alarmRecordId)
-
-        // Start foreground immediately to meet the 5-second deadline
+        persistState(running = true)
         startForegroundSafely(createRunningNotification())
-
-        // Schedule exact alarm as Doze-mode safety net
         setExactAlarm(endTimeMs)
+        startTickLoop()
+    }
 
-        // Tick loop: updates notification + StateFlow every second
+    private fun startTickLoop() {
+        countdownJob?.cancel()
         countdownJob = serviceScope.launch {
             while (isActive) {
                 val now = System.currentTimeMillis()
@@ -210,7 +208,6 @@ class TimerCountdownService : Service() {
                     totalSeconds, remaining, endTimeMs, tag, alarmRecordId
                 )
                 updateRunningNotification()
-
                 delay(1000L)
             }
         }
@@ -222,38 +219,19 @@ class TimerCountdownService : Service() {
 
         val pausedRemaining = remainingSeconds
         _serviceState.value = TimerServiceState.PAUSED(totalSeconds, pausedRemaining, tag, alarmRecordId)
+        persistState(running = false, paused = true)
         updatePausedNotification(pausedRemaining)
     }
 
     private fun resumeCountdown() {
-        // Re-calculate endTimeMs based on current remaining
         this.endTimeMs = System.currentTimeMillis() + remainingSeconds.toLong() * 1000L
 
         _serviceState.value = TimerServiceState.RUNNING(
             totalSeconds, remainingSeconds, endTimeMs, tag, alarmRecordId
         )
+        persistState(running = true)
         setExactAlarm(endTimeMs)
-
-        countdownJob = serviceScope.launch {
-            while (isActive) {
-                val now = System.currentTimeMillis()
-                val remaining = ((endTimeMs - now) / 1000).toInt().coerceAtLeast(0)
-
-                if (remaining <= 0) {
-                    this@TimerCountdownService.remainingSeconds = 0
-                    onTimerComplete()
-                    break
-                }
-
-                this@TimerCountdownService.remainingSeconds = remaining
-                _serviceState.value = TimerServiceState.RUNNING(
-                    totalSeconds, remaining, endTimeMs, tag, alarmRecordId
-                )
-                updateRunningNotification()
-
-                delay(1000L)
-            }
-        }
+        startTickLoop()
     }
 
     private fun stopCountdown() {
@@ -268,32 +246,25 @@ class TimerCountdownService : Service() {
             }
         }
         alarmRecordId = null
+        clearPersistedState()
         _serviceState.value = TimerServiceState.IDLE
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun onTimerComplete() {
-        // Guard against double invocation from concurrent tick + alarm race
-        if (isCompleted) return
-        isCompleted = true
+        if (!completionGuard.tryComplete()) return
 
         countdownJob?.cancel()
         cancelExactAlarm()
-
-        // Acquire WakeLock so CPU stays awake for sound playback + save
         acquireWakeLock()
 
         val completedAlarmRecordId = alarmRecordId
         _serviceState.value = TimerServiceState.COMPLETED(totalSeconds, tag, completedAlarmRecordId)
 
-        // Vibrate
         vibrate()
-
-        // Play completion sound
         playCompletionSound()
 
-        // Save session to database
         serviceScope.launch {
             timerSessionRepository.saveSession(totalSeconds, tag)
             completedAlarmRecordId?.let {
@@ -301,12 +272,11 @@ class TimerCountdownService : Service() {
             }
         }
 
-        // Show dismissible completion notification
         showCompletionNotification()
+        clearPersistedState()
 
-        // Keep foreground alive during sound playback, then release
         serviceScope.launch {
-            delay(TimeUnit.SECONDS.toMillis(1))
+            waitForSoundOrTimeout()
             releaseWakeLock()
             stopForeground(STOP_FOREGROUND_DETACH)
             alarmRecordId = null
@@ -315,15 +285,28 @@ class TimerCountdownService : Service() {
         }
     }
 
-    // endregion
-
-    // region AlarmManager (Doze-mode safety net)
+    private suspend fun waitForSoundOrTimeout() {
+        val started = System.currentTimeMillis()
+        while (System.currentTimeMillis() - started < MAX_SOUND_WAIT_MS) {
+            val playing = try {
+                mediaPlayer?.isPlaying == true
+            } catch (_: Exception) {
+                false
+            }
+            if (!playing && System.currentTimeMillis() - started > 800L) {
+                break
+            }
+            delay(200L)
+        }
+    }
 
     private fun setExactAlarm(triggerTime: Long) {
         cancelExactAlarm()
         try {
             val alarmManager = getSystemService(ALARM_SERVICE) as AlarmManager
-            val intent = Intent(ACTION_ALARM_FIRE)
+            val intent = Intent(this, TimerAlarmReceiver::class.java).apply {
+                action = ACTION_ALARM_FIRE
+            }
             alarmPendingIntent = PendingIntent.getBroadcast(
                 this, 0, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -353,10 +336,6 @@ class TimerCountdownService : Service() {
         } catch (_: Exception) {}
     }
 
-    // endregion
-
-    // region WakeLock
-
     private fun acquireWakeLock() {
         try {
             if (wakeLock?.isHeld == true) return
@@ -384,10 +363,6 @@ class TimerCountdownService : Service() {
         } catch (_: Exception) {}
     }
 
-    // endregion
-
-    // region Sound & vibration
-
     private fun playCompletionSound() {
         try {
             mediaPlayer?.apply {
@@ -402,31 +377,45 @@ class TimerCountdownService : Service() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )
-                prepare()
-                start()
+                setOnPreparedListener { player ->
+                    try {
+                        player.start()
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to start prepared sound", e)
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    playFallbackSound()
+                    true
+                }
+                prepareAsync()
             }
-            Log.d(TAG, "Completion sound playing")
+            Log.d(TAG, "Completion sound preparing")
         } catch (e: Exception) {
             Log.e(TAG, "Custom sound failed, falling back to default", e)
-            try {
-                mediaPlayer?.apply {
-                    reset()
-                    setDataSource(
-                        this@TimerCountdownService,
-                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                    )
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
-                    prepare()
-                    start()
-                }
-            } catch (e2: Exception) {
-                Log.e(TAG, "Default sound also failed", e2)
+            playFallbackSound()
+        }
+    }
+
+    private fun playFallbackSound() {
+        try {
+            mediaPlayer?.apply {
+                reset()
+                setDataSource(
+                    this@TimerCountdownService,
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                )
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                setOnPreparedListener { it.start() }
+                prepareAsync()
             }
+        } catch (e2: Exception) {
+            Log.e(TAG, "Default sound also failed", e2)
         }
     }
 
@@ -444,14 +433,10 @@ class TimerCountdownService : Service() {
         }
     }
 
-    // endregion
-
-    // region Notification
-
     @SuppressLint("NotificationPermission")
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val runningChannel = NotificationChannel(
                 CHANNEL_ID,
                 "倒计时",
                 NotificationManager.IMPORTANCE_LOW
@@ -459,8 +444,18 @@ class TimerCountdownService : Service() {
                 description = "倒计时提醒"
                 setShowBadge(false)
             }
-            getSystemService(NotificationManager::class.java)
-                .createNotificationChannel(channel)
+            val alertChannel = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "倒计时结束",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "倒计时或闹钟结束提醒"
+                setShowBadge(true)
+                enableVibration(true)
+            }
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(runningChannel)
+            manager.createNotificationChannel(alertChannel)
         }
     }
 
@@ -530,7 +525,8 @@ class TimerCountdownService : Service() {
                         "${tag?.let { "$it — " } ?: ""}倒计时结束!"
                     },
                     contentText = if (isAlarm) "闹钟提醒" else "时长 $durationText",
-                    ongoing = false
+                    ongoing = false,
+                    alert = true
                 )
             )
         } catch (e: Exception) {
@@ -549,7 +545,8 @@ class TimerCountdownService : Service() {
         title: String = defaultNotificationTitle(),
         contentText: String,
         ongoing: Boolean,
-        actions: List<NotificationAction> = emptyList()
+        actions: List<NotificationAction> = emptyList(),
+        alert: Boolean = false
     ): Notification {
         val contentIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -559,13 +556,14 @@ class TimerCountdownService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, if (alert) ALERT_CHANNEL_ID else CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(contentPendingIntent)
             .setOngoing(ongoing)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(!alert)
+            .setPriority(if (alert) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
 
         if (!ongoing) {
             builder.setAutoCancel(true)
@@ -575,30 +573,69 @@ class TimerCountdownService : Service() {
             val actionIntent = Intent(this, TimerCountdownService::class.java).apply {
                 this.action = action.action
             }
-            val actionPendingIntent = PendingIntent.getService(
-                this, NOTIFICATION_ID + 10 + index, actionIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val actionPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    this, NOTIFICATION_ID + 10 + index, actionIntent, flags
+                )
+            } else {
+                PendingIntent.getService(
+                    this, NOTIFICATION_ID + 10 + index, actionIntent, flags
+                )
+            }
             builder.addAction(action.icon, action.title, actionPendingIntent)
         }
 
         return builder.build()
     }
 
-    // endregion
+    private fun persistState(running: Boolean, paused: Boolean = false) {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("running", running)
+            .putBoolean("paused", paused)
+            .putInt("total", totalSeconds)
+            .putInt("remaining", remainingSeconds)
+            .putLong("end", endTimeMs)
+            .putString("tag", tag)
+            .putLong("alarmId", alarmRecordId ?: -1L)
+            .apply()
+    }
 
-    // region Utility
+    private fun restorePersistedState() {
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("running", false) && !prefs.getBoolean("paused", false)) return
+        totalSeconds = prefs.getInt("total", 0)
+        remainingSeconds = prefs.getInt("remaining", 0)
+        endTimeMs = prefs.getLong("end", 0L)
+        tag = prefs.getString("tag", null)
+        alarmRecordId = prefs.getLong("alarmId", -1L).takeIf { it > 0L }
+        if (prefs.getBoolean("paused", false)) {
+            _serviceState.value = TimerServiceState.PAUSED(totalSeconds, remainingSeconds, tag, alarmRecordId)
+        } else if (endTimeMs > 0L) {
+            _serviceState.value = TimerServiceState.RUNNING(totalSeconds, remainingSeconds, endTimeMs, tag, alarmRecordId)
+        }
+    }
+
+    private fun clearPersistedState() {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
 
     private fun formatTime(totalSecs: Int): String {
-        val mins = totalSecs / 60
+        val hours = totalSecs / 3600
+        val mins = (totalSecs % 3600) / 60
         val secs = totalSecs % 60
-        return "%02d:%02d".format(mins, secs)
+        return if (hours > 0) "%d:%02d:%02d".format(hours, mins, secs) else "%02d:%02d".format(mins, secs)
     }
 
     private fun formatDuration(totalSecs: Int): String {
-        val mins = totalSecs / 60
+        val hours = totalSecs / 3600
+        val mins = (totalSecs % 3600) / 60
         val secs = totalSecs % 60
-        return if (mins > 0) "${mins}分${secs}秒" else "${secs}秒"
+        return when {
+            hours > 0 -> "${hours}小时${mins}分${secs}秒"
+            mins > 0 -> "${mins}分${secs}秒"
+            else -> "${secs}秒"
+        }
     }
 
     private fun defaultNotificationTitle(): String {
@@ -609,6 +646,4 @@ class TimerCountdownService : Service() {
             "倒计时${tag?.let { " — $it" } ?: ""}"
         }
     }
-
-    // endregion
 }

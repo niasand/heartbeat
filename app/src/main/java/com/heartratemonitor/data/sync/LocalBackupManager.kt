@@ -59,10 +59,10 @@ class LocalBackupManager @Inject constructor(
         alarms: List<AlarmRecordEntity>
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            gson.toJson(heartRates).also { heartRateBackupFile.writeText(it) }
-            gson.toJson(timerSessions).also { timerSessionBackupFile.writeText(it) }
-            gson.toJson(alarms).also { alarmRecordBackupFile.writeText(it) }
-            gson.toJson(BackupMeta(System.currentTimeMillis())).also { backupMetaFile.writeText(it) }
+            writeAtomically(heartRateBackupFile, gson.toJson(heartRates))
+            writeAtomically(timerSessionBackupFile, gson.toJson(timerSessions))
+            writeAtomically(alarmRecordBackupFile, gson.toJson(alarms))
+            writeAtomically(backupMetaFile, gson.toJson(BackupMeta(System.currentTimeMillis())))
             Log.d(TAG, "Local backup created: ${heartRates.size} HR, ${timerSessions.size} sessions, ${alarms.size} alarms")
             true
         } catch (e: Exception) {
@@ -126,6 +126,18 @@ class LocalBackupManager @Inject constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Read local backup failed", e)
             null
+        }
+    }
+
+    private fun writeAtomically(target: File, content: String) {
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        temp.writeText(content)
+        if (target.exists() && !target.delete()) {
+            throw IllegalStateException("Failed to replace ${target.name}")
+        }
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
         }
     }
 

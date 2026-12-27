@@ -33,6 +33,10 @@ class HeartRateRepository @Inject constructor(
         return heartRateDao.getAllHeartRates()
     }
 
+    fun getRecentSince(sinceTimestamp: Long, limit: Int = 600): Flow<List<HeartRateEntity>> {
+        return heartRateDao.getRecentSince(sinceTimestamp, limit)
+    }
+
     /**
      * 获取指定时间范围的心率数据
      */

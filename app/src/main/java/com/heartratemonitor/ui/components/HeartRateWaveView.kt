@@ -159,6 +159,11 @@ private class WaveChartView(context: Context) : View(context) {
         })
     }
 
+    override fun onDetachedFromWindow() {
+        autoHideHandler.removeCallbacks(autoHideRunnable)
+        super.onDetachedFromWindow()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         gestureDetector.onTouchEvent(event)
         when (event.action) {

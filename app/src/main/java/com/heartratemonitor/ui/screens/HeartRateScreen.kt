@@ -378,6 +378,12 @@ fun RealTimeHeartRateScreen(
 
     // 自动扫描并连接心率带（只执行一次）
     // 优先检查是否已连接，如果已连接则直接显示数据
+    LaunchedEffect(Unit) {
+        if (!permissionsState.allPermissionsGranted) {
+            permissionsState.launchMultiplePermissionRequest()
+        }
+    }
+
     LaunchedEffect(permissionsState.allPermissionsGranted) {
         if (!permissionsState.allPermissionsGranted) return@LaunchedEffect
         if (hasAutoConnectAttempted) return@LaunchedEffect
@@ -748,7 +754,8 @@ fun CountdownTimerCard(
             )
 
             // 倒计时显示 MM:SS（左）+ 开始/暂停按钮（右），同一行作为主路径
-            val minutes = state.remainingSeconds / 60
+            val hours = state.remainingSeconds / 3600
+            val minutes = (state.remainingSeconds % 3600) / 60
             val seconds = state.remainingSeconds % 60
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -756,7 +763,11 @@ fun CountdownTimerCard(
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = "%02d:%02d".format(minutes, seconds),
+                    text = if (hours > 0) {
+                        "%d:%02d:%02d".format(hours, minutes, seconds)
+                    } else {
+                        "%02d:%02d".format(minutes, seconds)
+                    },
                     fontSize = 48.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (state.remainingSeconds == 0) AppColors.HeartRateCritical

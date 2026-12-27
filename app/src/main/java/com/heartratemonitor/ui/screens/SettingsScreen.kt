@@ -39,6 +39,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import android.widget.Toast
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.input.pointer.pointerInput
@@ -88,6 +90,7 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: HeartRateViewModel) {
     val themeColor by viewModel.themeColor.collectAsState()
     val savedSoundUri by viewModel.timerSoundUri.collectAsState()
     val siliconFlowApiKey by viewModel.siliconFlowApiKey.collectAsState()
+    val syncToken by viewModel.syncToken.collectAsState()
     val heartbeatSoundEnabled by viewModel.heartbeatSoundEnabled.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
     val lastSyncTime by viewModel.lastSyncTime.collectAsState()
@@ -130,8 +133,13 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: HeartRateViewModel) {
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = {
                         focusManager.clearFocus()
-                        highThresholdInput.toIntOrNull()?.let { viewModel.saveHighThreshold(it) }
-                        lowThresholdInput.toIntOrNull()?.let { viewModel.saveLowThreshold(it) }
+                        val high = highThresholdInput.toIntOrNull()
+                        val low = lowThresholdInput.toIntOrNull()
+                        if (high != null && low != null) {
+                            if (!viewModel.saveThresholds(low, high)) {
+                                Toast.makeText(context, "阈值需在 30–240 且低阈值小于高阈值", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     })
                 },
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -150,7 +158,9 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: HeartRateViewModel) {
                         },
                         onSave = {
                             highThresholdInput.toIntOrNull()?.let { value ->
-                                viewModel.saveHighThreshold(value)
+                                if (!viewModel.saveHighThreshold(value)) {
+                                    Toast.makeText(context, "高阈值需在 30–240 且大于低阈值", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     )
@@ -168,7 +178,9 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: HeartRateViewModel) {
                         },
                         onSave = {
                             lowThresholdInput.toIntOrNull()?.let { value ->
-                                viewModel.saveLowThreshold(value)
+                                if (!viewModel.saveLowThreshold(value)) {
+                                    Toast.makeText(context, "低阈值需在 30–240 且小于高阈值", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     )
@@ -255,15 +267,50 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: HeartRateViewModel) {
                     }
                     OutlinedTextField(
                         value = apiKeyInput,
-                        onValueChange = {
-                            apiKeyInput = it
-                            viewModel.saveSiliconFlowApiKey(it.trim())
-                        },
+                        onValueChange = { apiKeyInput = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("API Key") },
                         singleLine = true,
-                        placeholder = { Text("sk-...") }
+                        placeholder = { Text("sk-...") },
+                        visualTransformation = PasswordVisualTransformation()
                     )
+                    Button(
+                        onClick = { viewModel.saveSiliconFlowApiKey(apiKeyInput.trim()) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("保存 API Key")
+                    }
+                }
+            }
+
+            SettingsCard(title = "云同步鉴权") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "同步 Token 需与 Cloudflare Worker 的 SYNC_API_TOKEN 一致。Token 仅保存在本机加密存储中。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    var syncTokenInput by remember { mutableStateOf(syncToken ?: "") }
+                    val currentSyncToken = syncToken
+                    LaunchedEffect(currentSyncToken) {
+                        if (syncTokenInput.isEmpty() && !currentSyncToken.isNullOrEmpty()) {
+                            syncTokenInput = currentSyncToken
+                        }
+                    }
+                    OutlinedTextField(
+                        value = syncTokenInput,
+                        onValueChange = { syncTokenInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("同步 Token") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation()
+                    )
+                    Button(
+                        onClick = { viewModel.saveSyncToken(syncTokenInput.trim()) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("保存同步 Token")
+                    }
                 }
             }
 
