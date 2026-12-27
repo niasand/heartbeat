@@ -19,12 +19,6 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideSyncApiClient(): SyncApiClient {
-        return SyncApiClient()
-    }
-
-    @Provides
-    @Singleton
     fun provideSyncRepository(
         heartRateDao: HeartRateDao,
         timerSessionDao: TimerSessionDao,

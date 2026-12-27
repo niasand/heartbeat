@@ -19,7 +19,7 @@ import com.heartratemonitor.data.entity.TimerSessionEntity
  */
 @Database(
     entities = [HeartRateEntity::class, TimerSessionEntity::class, AlarmRecordEntity::class],
-    version = 4,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -32,6 +32,20 @@ abstract class HeartRateDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: HeartRateDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `timer_sessions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `duration_seconds` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -57,6 +71,49 @@ abstract class HeartRateDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_heart_rates_timestamp` ON `heart_rates` (`timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_timer_sessions_timestamp` ON `timer_sessions` (`timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_alarm_records_created_at` ON `alarm_records` (`created_at`)")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    DELETE FROM heart_rates
+                    WHERE id NOT IN (
+                        SELECT MIN(id) FROM heart_rates GROUP BY timestamp
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM timer_sessions
+                    WHERE id NOT IN (
+                        SELECT MIN(id) FROM timer_sessions GROUP BY timestamp
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM alarm_records
+                    WHERE id NOT IN (
+                        SELECT MIN(id) FROM alarm_records GROUP BY created_at
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("DROP INDEX IF EXISTS `index_heart_rates_timestamp`")
+                db.execSQL("DROP INDEX IF EXISTS `index_timer_sessions_timestamp`")
+                db.execSQL("DROP INDEX IF EXISTS `index_alarm_records_created_at`")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_heart_rates_timestamp` ON `heart_rates` (`timestamp`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_timer_sessions_timestamp` ON `timer_sessions` (`timestamp`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_alarm_records_created_at` ON `alarm_records` (`created_at`)")
+            }
+        }
+
         fun getDatabase(context: Context): HeartRateDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -64,8 +121,13 @@ abstract class HeartRateDatabase : RoomDatabase() {
                     HeartRateDatabase::class.java,
                     "heart_rate_database"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .build()
                 INSTANCE = instance
                 instance

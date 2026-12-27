@@ -318,6 +318,129 @@ data class TimerState(
     val onTagInputChange: (String) -> Unit
 )
 
+@Composable
+private fun HeartRateLiveCard(
+    viewModel: HeartRateViewModel,
+    connectionState: ConnectionState,
+    autoReconnectState: AutoReconnectState,
+    scanHint: String?,
+    canOpenDeviceScan: Boolean,
+    onOpenDeviceScan: () -> Unit
+) {
+    val currentHeartRate by viewModel.currentHeartRate.collectAsState()
+    val recentHeartRates by viewModel.recentHeartRates.collectAsState()
+    val highThreshold by viewModel.highThreshold.collectAsState()
+    val lowThreshold by viewModel.lowThreshold.collectAsState()
+
+    Card(
+        modifier = Modifier
+            .size(190.dp)
+            .then(
+                if (canOpenDeviceScan) Modifier.clickable(onClick = onOpenDeviceScan) else Modifier
+            ),
+        shape = RoundedCornerShape(24.dp),
+        border = if (canOpenDeviceScan) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        } else {
+            null
+        },
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when (connectionState) {
+                            is ConnectionState.CONNECTED -> AppColors.HeartRateNormal
+                            is ConnectionState.CONNECTING -> AppColors.HeartRateHigh
+                            else -> Color.Gray
+                        }
+                    )
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            HeartRateValueText(
+                heartRate = currentHeartRate,
+                highThreshold = highThreshold,
+                lowThreshold = lowThreshold
+            )
+            Text(
+                text = stringResource(R.string.bpm),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+            )
+            HeartRateMiniChart(samples = recentHeartRates)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = when (connectionState) {
+                    is ConnectionState.CONNECTED -> stringResource(R.string.connected)
+                    is ConnectionState.CONNECTING -> {
+                        when (autoReconnectState) {
+                            is AutoReconnectState.RECONNECTING -> "自动重连中..."
+                            else -> stringResource(R.string.connecting)
+                        }
+                    }
+                    else -> if (autoReconnectState is AutoReconnectState.FAILED) {
+                        "重连失败，请手动重连"
+                    } else {
+                        stringResource(R.string.disconnected)
+                    }
+                },
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+            )
+            if (scanHint != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = scanHint,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeartRateValueText(
+    heartRate: Int?,
+    highThreshold: Int,
+    lowThreshold: Int
+) {
+    Text(
+        text = (heartRate ?: "--").toString(),
+        fontSize = 56.sp,
+        fontWeight = FontWeight.Bold,
+        color = when {
+            heartRate == null -> Color.Gray
+            heartRate > highThreshold -> AppColors.HeartRateCritical
+            heartRate < lowThreshold -> AppColors.Warning
+            else -> MaterialTheme.colorScheme.onPrimaryContainer
+        }
+    )
+}
+
+@Composable
+private fun HeartRateMiniChart(samples: List<Int>) {
+    if (samples.size < 2) return
+    Spacer(modifier = Modifier.height(6.dp))
+    MiniHeartRateChart(
+        samples = samples,
+        modifier = Modifier
+            .fillMaxWidth(0.75f)
+            .height(28.dp)
+    )
+}
+
 /**
  * 实时心率屏幕
  */
@@ -331,12 +454,8 @@ fun RealTimeHeartRateScreen(
     siliconFlowApiKey: String = ""
 ) {
     val context = LocalContext.current
-    val currentHeartRate by viewModel.currentHeartRate.collectAsState()
-    val recentHeartRates by viewModel.recentHeartRates.collectAsState()
     val recentTimerTags by viewModel.recentTimerTags.collectAsState()
     val connectionState by viewModel.connectionState.collectAsState()
-    val highThreshold by viewModel.highThreshold.collectAsState()
-    val lowThreshold by viewModel.lowThreshold.collectAsState()
     val autoReconnectState by viewModel.autoReconnectState.collectAsState()
     val lastDeviceAddress by viewModel.lastDeviceAddress.collectAsState()
     val hasAutoConnectAttempted by viewModel.hasAutoConnectAttempted.collectAsState()
@@ -378,6 +497,12 @@ fun RealTimeHeartRateScreen(
 
     // 自动扫描并连接心率带（只执行一次）
     // 优先检查是否已连接，如果已连接则直接显示数据
+    LaunchedEffect(Unit) {
+        if (!permissionsState.allPermissionsGranted) {
+            permissionsState.launchMultiplePermissionRequest()
+        }
+    }
+
     LaunchedEffect(permissionsState.allPermissionsGranted) {
         if (!permissionsState.allPermissionsGranted) return@LaunchedEffect
         if (hasAutoConnectAttempted) return@LaunchedEffect
@@ -475,112 +600,14 @@ fun RealTimeHeartRateScreen(
             else -> "点击扫描设备"
         }
 
-        // 心率显示卡片；未连接时兼作扫描设备入口
-        Card(
-            modifier = Modifier
-                .size(190.dp)
-                .then(
-                    if (canOpenDeviceScan) {
-                        Modifier.clickable(onClick = ::openDeviceScan)
-                    } else {
-                        Modifier
-                    }
-                ),
-            shape = RoundedCornerShape(24.dp),
-            border = if (canOpenDeviceScan) {
-                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-            } else {
-                null
-            },
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer
-            )
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                // 状态指示器
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when (connectionState) {
-                                is ConnectionState.CONNECTED ->
-                                    AppColors.HeartRateNormal
-                                is ConnectionState.CONNECTING ->
-                                    AppColors.HeartRateHigh
-                                else -> Color.Gray
-                            }
-                        )
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // 心率数值
-                Text(
-                    text = (currentHeartRate ?: "--").toString(),
-                    fontSize = 56.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = when {
-                        currentHeartRate == null -> Color.Gray
-                        currentHeartRate!! > highThreshold -> AppColors.HeartRateCritical
-                        currentHeartRate!! < lowThreshold -> AppColors.Warning
-                        else -> MaterialTheme.colorScheme.onPrimaryContainer
-                    }
-                )
-
-                // BPM标签
-                Text(
-                    text = stringResource(R.string.bpm),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                )
-
-                // 迷你心率折线图（最近样本），样本不足时占位不绘制
-                if (recentHeartRates.size >= 2) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    MiniHeartRateChart(
-                        samples = recentHeartRates,
-                        modifier = Modifier
-                            .fillMaxWidth(0.75f)
-                            .height(28.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // 连接状态
-                Text(
-                    text = when (connectionState) {
-                        is ConnectionState.CONNECTED ->
-                            stringResource(R.string.connected)
-                        is ConnectionState.CONNECTING -> {
-                            when (autoReconnectState) {
-                                is AutoReconnectState.RECONNECTING -> "自动重连中..."
-                                else -> stringResource(R.string.connecting)
-                            }
-                        }
-                        else -> stringResource(R.string.disconnected)
-                    },
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                )
-
-                if (scanHint != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = scanHint,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
+        HeartRateLiveCard(
+            viewModel = viewModel,
+            connectionState = connectionState,
+            autoReconnectState = autoReconnectState,
+            scanHint = scanHint,
+            canOpenDeviceScan = canOpenDeviceScan,
+            onOpenDeviceScan = ::openDeviceScan
+        )
 
         // 倒计时
         CountdownTimerCard(
@@ -748,7 +775,8 @@ fun CountdownTimerCard(
             )
 
             // 倒计时显示 MM:SS（左）+ 开始/暂停按钮（右），同一行作为主路径
-            val minutes = state.remainingSeconds / 60
+            val hours = state.remainingSeconds / 3600
+            val minutes = (state.remainingSeconds % 3600) / 60
             val seconds = state.remainingSeconds % 60
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -756,7 +784,11 @@ fun CountdownTimerCard(
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = "%02d:%02d".format(minutes, seconds),
+                    text = if (hours > 0) {
+                        "%d:%02d:%02d".format(hours, minutes, seconds)
+                    } else {
+                        "%02d:%02d".format(minutes, seconds)
+                    },
                     fontSize = 48.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (state.remainingSeconds == 0) AppColors.HeartRateCritical

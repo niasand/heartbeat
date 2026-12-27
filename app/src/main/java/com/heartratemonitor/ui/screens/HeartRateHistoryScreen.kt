@@ -34,11 +34,8 @@ import java.util.Locale
  */
 @Composable
 fun HeartRateHistoryScreen(viewModel: HeartRateViewModel = viewModel()) {
-    // 1. 获取所有数据（用于图表）
+    // 1. 获取最近时间窗内的心率（用于图表和列表）
     val allHeartRateHistory by viewModel.heartRateHistory.collectAsState()
-
-    // 严格递增版本号，每次保存心率时 +1
-    val dataVersion by viewModel.dataVersion.collectAsState()
 
     // 2. 获取最近600条数据（用于列表）
     val recentHeartRateHistory = remember(allHeartRateHistory) {
@@ -54,7 +51,7 @@ fun HeartRateHistoryScreen(viewModel: HeartRateViewModel = viewModel()) {
     val chartTitle = "实时心率趋势"
 
     // 取最近 300 条原始心率数据点（列表已按 timestamp DESC 排列，take 即最新数据）
-    val waveHrData = remember(dataVersion, allHeartRateHistory) {
+    val waveHrData = remember(allHeartRateHistory) {
         allHeartRateHistory
             .take(300)
             .map { it.heartRate.coerceIn(40, 220) }

@@ -8,14 +8,13 @@ import com.heartratemonitor.data.entity.AlarmRecordEntity
 import com.heartratemonitor.data.entity.HeartRateEntity
 import com.heartratemonitor.data.entity.TimerSessionEntity
 import com.heartratemonitor.data.pref.PreferencesManager
+import com.heartratemonitor.util.SyncRetry
+import com.heartratemonitor.util.SyncWatermark
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Repository for syncing local Room data to Cloudflare D1
- * 同时支持本地 JSON 文件备份
- */
 @Singleton
 class SyncRepository @Inject constructor(
     private val heartRateDao: HeartRateDao,
@@ -26,106 +25,142 @@ class SyncRepository @Inject constructor(
     private val localBackupManager: LocalBackupManager
 ) {
 
-    /**
-     * 同步到云端 + 本地备份
-     * 两个操作独立执行，互不影响
-     */
     suspend fun syncToCloud(): SyncResult {
-        val lastSyncTime = preferencesManager.lastSyncTimeFlow.first()
+        var lastSyncTime = preferencesManager.lastSyncTimeFlow.first()
 
-        // 读取需要同步的数据
         val heartRates = heartRateDao.getAfter(lastSyncTime)
         val timerSessions = timerSessionDao.getAfter(lastSyncTime)
-        val alarmRecords = alarmRecordDao.getAfterSync(lastSyncTime)
+        val alarmRecords = alarmRecordDao.getChangedSince(lastSyncTime)
 
         if (heartRates.isEmpty() && timerSessions.isEmpty() && alarmRecords.isEmpty()) {
-            // 即使没有增量数据，也创建一次完整本地备份
-            createLocalBackup()
-            return SyncResult(
-                success = true,
-                syncedHeartRates = 0,
-                syncedTimerSessions = 0,
-                syncedAlarmRecords = 0
+            createLocalBackup(force = false)
+            return SyncResult(success = true)
+        }
+
+        var syncedHR = 0
+        var syncedTS = 0
+        var syncedAlarm = 0
+        var failure: String? = null
+
+        val heartRateChunks = heartRates.chunked(SyncApiClient.BATCH_SIZE)
+        val timerChunks = timerSessions.chunked(SyncApiClient.BATCH_SIZE)
+        val alarmChunks = alarmRecords.chunked(SyncApiClient.BATCH_SIZE)
+        val rounds = maxOf(heartRateChunks.size, timerChunks.size, alarmChunks.size)
+
+        for (index in 0 until rounds) {
+            val hrChunk = heartRateChunks.getOrElse(index) { emptyList() }
+            val tsChunk = timerChunks.getOrElse(index) { emptyList() }
+            val alarmChunk = alarmChunks.getOrElse(index) { emptyList() }
+            if (hrChunk.isEmpty() && tsChunk.isEmpty() && alarmChunk.isEmpty()) continue
+
+            val request = SyncRequest(
+                heartRates = hrChunk.map { HeartRateRecord(it.timestamp, it.heartRate) },
+                timerSessions = tsChunk.map { TimerSessionRecord(it.timestamp, it.durationSeconds, it.tag) },
+                alarmRecords = alarmChunk.map {
+                    AlarmRecordRecord(
+                        createdAt = it.createdAt,
+                        targetTimeMillis = it.targetTimeMillis,
+                        durationSeconds = it.durationSeconds,
+                        label = it.label,
+                        status = it.status,
+                        completedAt = it.completedAt
+                    )
+                }
             )
-        }
 
-        // 同步到云端
-        val request = SyncRequest(
-            heartRates = heartRates.map {
-                HeartRateRecord(timestamp = it.timestamp, heartRate = it.heartRate)
-            },
-            timerSessions = timerSessions.map {
-                TimerSessionRecord(timestamp = it.timestamp, durationSeconds = it.durationSeconds, tag = it.tag)
-            },
-            alarmRecords = alarmRecords.map {
-                AlarmRecordRecord(
-                    createdAt = it.createdAt,
-                    targetTimeMillis = it.targetTimeMillis,
-                    durationSeconds = it.durationSeconds,
-                    label = it.label,
-                    status = it.status,
-                    completedAt = it.completedAt
-                )
+            val response = syncChunkWithRetry(request)
+            if (!response.success) {
+                failure = response.message ?: "Sync failed"
+                break
             }
-        )
 
-        val response = syncApiClient.syncData(request)
+            syncedHR += response.syncedHeartRates
+            syncedTS += response.syncedTimerSessions
+            syncedAlarm += response.syncedAlarmRecords
 
-        // 创建本地备份（无论云端同步成功与否）
-        createLocalBackup()
-
-        if (response.success) {
-            preferencesManager.saveLastSyncTime(System.currentTimeMillis())
+            val uploaded = buildList {
+                addAll(hrChunk.map { it.timestamp })
+                addAll(tsChunk.map { it.timestamp })
+                addAll(alarmChunk.map { it.createdAt })
+                addAll(alarmChunk.mapNotNull { it.completedAt })
+            }
+            lastSyncTime = SyncWatermark.nextWatermark(lastSyncTime, uploaded)
+            preferencesManager.saveLastSyncTime(lastSyncTime)
         }
+
+        createLocalBackup(force = failure == null)
 
         return SyncResult(
-            success = response.success,
-            syncedHeartRates = response.syncedHeartRates,
-            syncedTimerSessions = response.syncedTimerSessions,
-            syncedAlarmRecords = response.syncedAlarmRecords,
-            error = response.message
+            success = failure == null,
+            syncedHeartRates = syncedHR,
+            syncedTimerSessions = syncedTS,
+            syncedAlarmRecords = syncedAlarm,
+            error = failure
         )
     }
 
-    /**
-     * 恢复数据：优先从本地备份恢复，本地无备份则从云端恢复
-     * 按 timestamp 去重合并，已有数据不会被覆盖
-     */
-    suspend fun restoreFromBackup(): RestoreResult {
-        // 优先尝试本地备份
-        if (localBackupManager.hasLocalBackup()) {
-            Log.d(TAG, "Restoring from local backup")
-            val data = localBackupManager.readLocalBackup()
-            if (data != null) {
-                return mergeAndInsert(data.heartRates, data.timerSessions, data.alarms)
+    private suspend fun syncChunkWithRetry(request: SyncRequest): SyncResponse {
+        var last = SyncResponse(success = false, message = "Sync failed")
+        repeat(SyncRetry.MAX_ATTEMPTS) { attemptIndex ->
+            last = syncApiClient.syncData(request)
+            if (last.success) return last
+            if (!SyncRetry.isRetryable(last.message) || attemptIndex == SyncRetry.MAX_ATTEMPTS - 1) {
+                return last
             }
+            delay(SyncRetry.backoffMs(attemptIndex + 1))
         }
-
-        // 本地无备份，从云端恢复
-        Log.d(TAG, "No local backup, restoring from cloud")
-        return restoreFromCloud()
+        return last
     }
 
-    /**
-     * 从云端恢复
-     */
-    private suspend fun restoreFromCloud(): RestoreResult {
-        val response = syncApiClient.fetchData()
+    suspend fun restoreFromBackup(): RestoreResult {
+        val localData = if (localBackupManager.hasLocalBackup()) {
+            localBackupManager.readLocalBackup()
+        } else {
+            null
+        }
+        val cloudResult = restoreFromCloud()
 
-        if (!response.success) {
-            return RestoreResult(
-                success = false,
-                error = response.message ?: "Fetch failed"
+        if (localData == null && !cloudResult.success) {
+            return cloudResult
+        }
+
+        val merged = mergeAndInsert(
+            backupHeartRates = (localData?.heartRates ?: emptyList()) + cloudHeartRates,
+            backupTimerSessions = (localData?.timerSessions ?: emptyList()) + cloudTimerSessions,
+            backupAlarmRecords = (localData?.alarms ?: emptyList()) + cloudAlarmRecords
+        )
+
+        if (cloudResult.success || localData != null) {
+            createLocalBackup(force = true)
+            return merged.copy(
+                success = true,
+                error = if (cloudResult.success) null else cloudResult.error
             )
         }
+        return merged
+    }
 
-        val hrEntities = response.heartRates.map {
+    private var cloudHeartRates: List<HeartRateEntity> = emptyList()
+    private var cloudTimerSessions: List<TimerSessionEntity> = emptyList()
+    private var cloudAlarmRecords: List<AlarmRecordEntity> = emptyList()
+
+    private suspend fun restoreFromCloud(): RestoreResult {
+        cloudHeartRates = emptyList()
+        cloudTimerSessions = emptyList()
+        cloudAlarmRecords = emptyList()
+
+        val response = syncApiClient.fetchData()
+        if (!response.success) {
+            return RestoreResult(success = false, error = response.message ?: "Fetch failed")
+        }
+
+        cloudHeartRates = response.heartRates.map {
             HeartRateEntity(timestamp = it.timestamp, heartRate = it.heart_rate)
         }
-        val tsEntities = response.timerSessions.map {
+        cloudTimerSessions = response.timerSessions.map {
             TimerSessionEntity(timestamp = it.timestamp, durationSeconds = it.duration_seconds, tag = it.tag)
         }
-        val alarmEntities = response.alarmRecords.map {
+        cloudAlarmRecords = response.alarmRecords.map {
             AlarmRecordEntity(
                 createdAt = it.created_at,
                 targetTimeMillis = it.target_time_millis,
@@ -136,78 +171,60 @@ class SyncRepository @Inject constructor(
             )
         }
 
-        val result = mergeAndInsert(hrEntities, tsEntities, alarmEntities)
-
-        // 云端恢复后，同时创建本地备份
-        createLocalBackup()
-
-        return result
+        return RestoreResult(
+            success = true,
+            restoredHeartRates = cloudHeartRates.size,
+            restoredTimerSessions = cloudTimerSessions.size,
+            restoredAlarmRecords = cloudAlarmRecords.size
+        )
     }
 
-    /**
-     * 按 timestamp 去重合并插入：只插入本地不存在的记录
-     */
     private suspend fun mergeAndInsert(
         backupHeartRates: List<HeartRateEntity>,
         backupTimerSessions: List<TimerSessionEntity>,
         backupAlarmRecords: List<AlarmRecordEntity>
     ): RestoreResult {
-        // 查询本地已有的 timestamp / created_at
-        val existingHrTimestamps = heartRateDao.getAllTimestamps().toSet()
-        val existingTsTimestamps = timerSessionDao.getAllTimestamps().toSet()
-        val existingAlarmCreatedAts = alarmRecordDao.getAllTimestamps().toSet()
-
-        // 过滤掉已存在的记录
-        val newHeartRates = backupHeartRates.filter { it.timestamp !in existingHrTimestamps }
-        val newTimerSessions = backupTimerSessions.filter { it.timestamp !in existingTsTimestamps }
-        val newAlarmRecords = backupAlarmRecords.filter { it.createdAt !in existingAlarmCreatedAts }
-
-        if (newHeartRates.isNotEmpty()) {
-            heartRateDao.insertAll(newHeartRates)
+        val hrInserted = if (backupHeartRates.isEmpty()) {
+            emptyList()
+        } else {
+            heartRateDao.insertAll(backupHeartRates.distinctBy { it.timestamp })
         }
-        if (newTimerSessions.isNotEmpty()) {
-            timerSessionDao.insertAll(newTimerSessions)
+        val tsInserted = if (backupTimerSessions.isEmpty()) {
+            emptyList()
+        } else {
+            timerSessionDao.insertAll(backupTimerSessions.distinctBy { it.timestamp })
         }
-        if (newAlarmRecords.isNotEmpty()) {
-            alarmRecordDao.insertAll(newAlarmRecords)
+        val alarmInserted = if (backupAlarmRecords.isEmpty()) {
+            emptyList()
+        } else {
+            alarmRecordDao.insertAll(backupAlarmRecords.distinctBy { it.createdAt })
         }
 
         return RestoreResult(
             success = true,
-            restoredHeartRates = newHeartRates.size,
-            restoredTimerSessions = newTimerSessions.size,
-            restoredAlarmRecords = newAlarmRecords.size
+            restoredHeartRates = hrInserted.count { it != -1L },
+            restoredTimerSessions = tsInserted.count { it != -1L },
+            restoredAlarmRecords = alarmInserted.count { it != -1L }
         )
     }
 
-    /**
-     * 检查是否有本地备份
-     */
     fun hasLocalBackup(): Boolean = localBackupManager.hasLocalBackup()
 
-    /**
-     * 获取本地备份时间字符串
-     */
     fun getLocalBackupTime(): String? = localBackupManager.getBackupTimeString()
 
-    /**
-     * 创建本地备份（读取全部数据写入 JSON）
-     */
-    private suspend fun createLocalBackup() {
+    private suspend fun createLocalBackup(force: Boolean) {
         try {
-            val allHeartRates = heartRateDao.getAllSync()
-            val allTimerSessions = timerSessionDao.getAllSync()
-            val allAlarmRecords = alarmRecordDao.getAllSync()
-            localBackupManager.createBackup(allHeartRates, allTimerSessions, allAlarmRecords)
+            localBackupManager.createBackupPaged(
+                heartRateDao = heartRateDao,
+                timerSessionDao = timerSessionDao,
+                alarmRecordDao = alarmRecordDao,
+                force = force
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create local backup", e)
         }
     }
 
-    /**
-     * Delete records from cloud (D1).
-     * timestamps target timer_sessions; alarmCreatedAts target alarm_records.
-     */
     suspend fun deleteFromCloud(
         timestamps: List<Long> = emptyList(),
         alarmCreatedAts: List<Long> = emptyList()

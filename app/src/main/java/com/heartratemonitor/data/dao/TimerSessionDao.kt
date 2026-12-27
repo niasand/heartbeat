@@ -13,8 +13,8 @@ interface TimerSessionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(session: TimerSessionEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAll(sessions: List<TimerSessionEntity>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(sessions: List<TimerSessionEntity>): List<Long>
 
     @Query("SELECT * FROM timer_sessions ORDER BY timestamp DESC")
     fun getAllSessions(): Flow<List<TimerSessionEntity>>
@@ -63,6 +63,9 @@ interface TimerSessionDao {
 
     @Query("SELECT * FROM timer_sessions WHERE timestamp > :afterTimestamp ORDER BY timestamp ASC")
     suspend fun getAfter(afterTimestamp: Long): List<TimerSessionEntity>
+
+    @Query("SELECT * FROM timer_sessions WHERE timestamp > :afterTimestamp ORDER BY timestamp ASC LIMIT :limit")
+    suspend fun getPageAfter(afterTimestamp: Long, limit: Int): List<TimerSessionEntity>
 }
 
 data class DateCountPair(

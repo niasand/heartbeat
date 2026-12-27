@@ -80,6 +80,14 @@ private class WaveChartView(context: Context) : View(context) {
     private val autoHideRunnable = Runnable { clearSelection() }
 
     private val gestureDetector: GestureDetector
+    private val wavePath = Path()
+    private val glowPath = Path()
+    private var glowShader: LinearGradient? = null
+    private var cachedShaderHeight = -1f
+    private var cachedShaderColor = 0
+    private var gridLines: FloatArray = FloatArray(0)
+    private var cachedGridWidth = -1f
+    private var cachedGridHeight = -1f
 
     // Pre-allocated paints
     private val bgPaint = Paint()
@@ -159,6 +167,11 @@ private class WaveChartView(context: Context) : View(context) {
         })
     }
 
+    override fun onDetachedFromWindow() {
+        autoHideHandler.removeCallbacks(autoHideRunnable)
+        super.onDetachedFromWindow()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         gestureDetector.onTouchEvent(event)
         when (event.action) {
@@ -208,7 +221,7 @@ private class WaveChartView(context: Context) : View(context) {
         gridBigColor: Int,
         bgColor: Int,
     ) {
-        this.data = data.reversed() // 反转使 index 0=最旧(左), index N=最新(右)
+        this.data = if (data.size <= 1) data else data.asReversed().toList()
         this.yAxisLabels = yAxisLabels
         this.showYAxis = showYAxis
         this.labelWidthPx = labelWidthPx
@@ -231,7 +244,7 @@ private class WaveChartView(context: Context) : View(context) {
         canvas.drawRect(0f, 0f, w, h, bgPaint)
 
         // Grid
-        drawGrid(canvas, w, h, 10f, gridColor)
+        drawGrid(canvas, w, h, 20f, gridColor)
         drawGrid(canvas, w, h, 50f, gridBigColor)
 
         // Wave parameters
@@ -262,7 +275,7 @@ private class WaveChartView(context: Context) : View(context) {
             val stepX = if (pointCount > 1) (w - leftPad - rightPad) / (pointCount - 1) else 0f
 
             // Main curve
-            val wavePath = Path()
+            wavePath.rewind()
             data.forEachIndexed { index, hr ->
                 val x = leftPad + index * stepX
                 val normalizedHr = (hr - minVal) / range
@@ -274,7 +287,7 @@ private class WaveChartView(context: Context) : View(context) {
 
             // Glow gradient
             if (data.size > 1) {
-                val glowPath = Path()
+                glowPath.rewind()
                 data.forEachIndexed { index, hr ->
                     val x = leftPad + index * stepX
                     val normalizedHr = (hr - minVal) / range
@@ -285,11 +298,17 @@ private class WaveChartView(context: Context) : View(context) {
                 glowPath.lineTo(leftPad, h)
                 glowPath.close()
 
-                val glowShader = LinearGradient(0f, topPad, 0f, h, intArrayOf(
-                    Color.argb(38, Color.red(waveColor), Color.green(waveColor), Color.blue(waveColor)),
-                    Color.argb(5, Color.red(waveColor), Color.green(waveColor), Color.blue(waveColor)),
-                    Color.TRANSPARENT
-                ), null, Shader.TileMode.CLAMP)
+                if (glowShader == null || cachedShaderHeight != h || cachedShaderColor != waveColor) {
+                    glowShader = LinearGradient(
+                        0f, topPad, 0f, h, intArrayOf(
+                            Color.argb(38, Color.red(waveColor), Color.green(waveColor), Color.blue(waveColor)),
+                            Color.argb(5, Color.red(waveColor), Color.green(waveColor), Color.blue(waveColor)),
+                            Color.TRANSPARENT
+                        ), null, Shader.TileMode.CLAMP
+                    )
+                    cachedShaderHeight = h
+                    cachedShaderColor = waveColor
+                }
                 glowPaint.shader = glowShader
                 canvas.drawPath(glowPath, glowPaint)
                 glowPaint.shader = null
@@ -355,17 +374,37 @@ private class WaveChartView(context: Context) : View(context) {
     }
 
     private fun drawGrid(canvas: Canvas, w: Float, h: Float, gridSize: Float, color: Int) {
+        if (cachedGridWidth != w || cachedGridHeight != h) {
+            val lines = ArrayList<Float>()
+            var y = 0f
+            while (y < h) {
+                lines.add(0f); lines.add(y); lines.add(w); lines.add(y)
+                y += 20f
+            }
+            var x = 0f
+            while (x < w) {
+                lines.add(x); lines.add(0f); lines.add(x); lines.add(h)
+                x += 20f
+            }
+            gridLines = lines.toFloatArray()
+            cachedGridWidth = w
+            cachedGridHeight = h
+        }
         gridPaint.color = color
         gridPaint.strokeWidth = 1f
-        var y = 0f
-        while (y < h) {
-            canvas.drawLine(0f, y, w, y, gridPaint)
-            y += gridSize
-        }
-        var x = 0f
-        while (x < w) {
-            canvas.drawLine(x, 0f, x, h, gridPaint)
-            x += gridSize
+        if (gridSize >= 50f) {
+            var y = 0f
+            while (y < h) {
+                canvas.drawLine(0f, y, w, y, gridPaint)
+                y += gridSize
+            }
+            var x = 0f
+            while (x < w) {
+                canvas.drawLine(x, 0f, x, h, gridPaint)
+                x += gridSize
+            }
+        } else if (gridLines.isNotEmpty()) {
+            canvas.drawLines(gridLines, gridPaint)
         }
     }
 }
