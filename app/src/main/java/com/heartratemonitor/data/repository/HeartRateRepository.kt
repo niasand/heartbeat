@@ -49,6 +49,10 @@ class HeartRateRepository @Inject constructor(
         return heartRateDao.getHeartRatesBetween(startTime, endTime)
     }
 
+    suspend fun getHeartRatesBetweenSync(startTime: Long, endTime: Long): List<HeartRateEntity> {
+        return heartRateDao.getHeartRatesBetweenSync(startTime, endTime)
+    }
+
     /**
      * 获取最近N条心率数据
      */

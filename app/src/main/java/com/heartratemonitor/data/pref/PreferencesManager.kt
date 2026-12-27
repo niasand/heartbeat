@@ -55,6 +55,36 @@ class PreferencesManager @Inject constructor(
     val cachedTimerSoundUri: String?
         get() = _cachedTimerSoundUri
 
+    @Volatile
+    private var _cachedDisconnectAlertEnabled = DEFAULT_DISCONNECT_ALERT_ENABLED
+    val cachedDisconnectAlertEnabled: Boolean
+        get() = _cachedDisconnectAlertEnabled
+
+    @Volatile
+    private var _cachedDisconnectAlertSound = DEFAULT_DISCONNECT_ALERT_SOUND
+    val cachedDisconnectAlertSound: Boolean
+        get() = _cachedDisconnectAlertSound
+
+    @Volatile
+    private var _cachedHighAlertEnabled = DEFAULT_HIGH_ALERT_ENABLED
+    val cachedHighAlertEnabled: Boolean
+        get() = _cachedHighAlertEnabled
+
+    @Volatile
+    private var _cachedLowAlertEnabled = DEFAULT_LOW_ALERT_ENABLED
+    val cachedLowAlertEnabled: Boolean
+        get() = _cachedLowAlertEnabled
+
+    @Volatile
+    private var _cachedAutoCloudSync = DEFAULT_AUTO_CLOUD_SYNC
+    val cachedAutoCloudSync: Boolean
+        get() = _cachedAutoCloudSync
+
+    @Volatile
+    private var _cachedMaxHeartRate = DEFAULT_MAX_HEART_RATE
+    val cachedMaxHeartRate: Int
+        get() = _cachedMaxHeartRate
+
     companion object {
         // 高心率阈值
         private val HIGH_THRESHOLD_KEY = intPreferencesKey("high_threshold")
@@ -74,12 +104,32 @@ class PreferencesManager @Inject constructor(
         private val SILICONFLOW_API_KEY = stringPreferencesKey("siliconflow_api_key")
         // 最近使用的倒计时标签（逗号分隔，最多 5 个）
         private val RECENT_TIMER_TAGS_KEY = stringPreferencesKey("recent_timer_tags")
+        private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
+        private val MAX_HEART_RATE_KEY = intPreferencesKey("max_heart_rate")
+        private val USER_AGE_KEY = intPreferencesKey("user_age")
+        private val DISCONNECT_ALERT_KEY = booleanPreferencesKey("disconnect_alert_enabled")
+        private val DISCONNECT_ALERT_SOUND_KEY = booleanPreferencesKey("disconnect_alert_sound")
+        private val KEEP_SCREEN_ON_KEY = booleanPreferencesKey("keep_screen_on")
+        private val HIGH_ALERT_ENABLED_KEY = booleanPreferencesKey("high_alert_enabled")
+        private val LOW_ALERT_ENABLED_KEY = booleanPreferencesKey("low_alert_enabled")
+        private val AUTO_CLOUD_SYNC_KEY = booleanPreferencesKey("auto_cloud_sync")
+        private val PAIRED_DEVICES_KEY = stringPreferencesKey("paired_devices")
+        private val LAST_DEVICE_NAME_KEY = stringPreferencesKey("last_device_name")
 
         // 默认值
         const val DEFAULT_HIGH_THRESHOLD = 180
         const val DEFAULT_LOW_THRESHOLD = 60
         const val DEFAULT_THEME_COLOR = "#FF6200EE"
         const val DEFAULT_HEARTBEAT_SOUND_ENABLED = false
+        const val DEFAULT_THEME_MODE = "system"
+        const val DEFAULT_MAX_HEART_RATE = 190
+        const val DEFAULT_DISCONNECT_ALERT_ENABLED = true
+        const val DEFAULT_DISCONNECT_ALERT_SOUND = false
+        const val DEFAULT_KEEP_SCREEN_ON = false
+        const val DEFAULT_HIGH_ALERT_ENABLED = true
+        const val DEFAULT_LOW_ALERT_ENABLED = true
+        const val DEFAULT_AUTO_CLOUD_SYNC = false
+        val DEFAULT_TIMER_TAGS = listOf("平板支撑", "煮鸡蛋", "跳绳", "烧水", "冥想", "拉伸")
     }
 
     /**
@@ -142,11 +192,56 @@ class PreferencesManager @Inject constructor(
      * 获取最近使用的倒计时标签列表（逗号分隔解析）
      */
     val recentTimerTagsFlow: Flow<List<String>> = dataStore.data.map { preferences ->
-        preferences[RECENT_TIMER_TAGS_KEY]
+        val parsed = preferences[RECENT_TIMER_TAGS_KEY]
             ?.split(",")
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
-            ?: emptyList()
+            .orEmpty()
+        parsed.ifEmpty { DEFAULT_TIMER_TAGS }
+    }
+
+    val themeModeFlow: Flow<String> = dataStore.data.map { preferences ->
+        preferences[THEME_MODE_KEY] ?: DEFAULT_THEME_MODE
+    }
+
+    val maxHeartRateFlow: Flow<Int> = dataStore.data.map { preferences ->
+        preferences[MAX_HEART_RATE_KEY] ?: DEFAULT_MAX_HEART_RATE
+    }
+
+    val userAgeFlow: Flow<Int?> = dataStore.data.map { preferences ->
+        preferences[USER_AGE_KEY]
+    }
+
+    val disconnectAlertEnabledFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[DISCONNECT_ALERT_KEY] ?: DEFAULT_DISCONNECT_ALERT_ENABLED
+    }
+
+    val disconnectAlertSoundFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[DISCONNECT_ALERT_SOUND_KEY] ?: DEFAULT_DISCONNECT_ALERT_SOUND
+    }
+
+    val keepScreenOnFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[KEEP_SCREEN_ON_KEY] ?: DEFAULT_KEEP_SCREEN_ON
+    }
+
+    val highAlertEnabledFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[HIGH_ALERT_ENABLED_KEY] ?: DEFAULT_HIGH_ALERT_ENABLED
+    }
+
+    val lowAlertEnabledFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[LOW_ALERT_ENABLED_KEY] ?: DEFAULT_LOW_ALERT_ENABLED
+    }
+
+    val autoCloudSyncFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[AUTO_CLOUD_SYNC_KEY] ?: DEFAULT_AUTO_CLOUD_SYNC
+    }
+
+    val pairedDevicesFlow: Flow<List<PairedDevice>> = dataStore.data.map { preferences ->
+        PairedDeviceStore.deserialize(preferences[PAIRED_DEVICES_KEY])
+    }
+
+    val lastDeviceNameFlow: Flow<String?> = dataStore.data.map { preferences ->
+        preferences[LAST_DEVICE_NAME_KEY]
     }
 
     init {
@@ -169,6 +264,24 @@ class PreferencesManager @Inject constructor(
             timerSoundUriFlow.collect {
                 _cachedTimerSoundUri = it
             }
+        }
+        scope.launch {
+            disconnectAlertEnabledFlow.collect { _cachedDisconnectAlertEnabled = it }
+        }
+        scope.launch {
+            disconnectAlertSoundFlow.collect { _cachedDisconnectAlertSound = it }
+        }
+        scope.launch {
+            highAlertEnabledFlow.collect { _cachedHighAlertEnabled = it }
+        }
+        scope.launch {
+            lowAlertEnabledFlow.collect { _cachedLowAlertEnabled = it }
+        }
+        scope.launch {
+            autoCloudSyncFlow.collect { _cachedAutoCloudSync = it }
+        }
+        scope.launch {
+            maxHeartRateFlow.collect { _cachedMaxHeartRate = it }
         }
         scope.launch {
             dataStore.data.collect { preferences ->
@@ -269,6 +382,81 @@ class PreferencesManager @Inject constructor(
     suspend fun saveRecentTimerTags(tags: List<String>) {
         dataStore.edit { preferences ->
             preferences[RECENT_TIMER_TAGS_KEY] = tags.joinToString(",")
+        }
+    }
+
+    suspend fun saveThemeMode(value: String) {
+        dataStore.edit { preferences ->
+            preferences[THEME_MODE_KEY] = value
+        }
+    }
+
+    suspend fun saveMaxHeartRate(value: Int) {
+        dataStore.edit { preferences ->
+            preferences[MAX_HEART_RATE_KEY] = value
+        }
+    }
+
+    suspend fun saveUserAge(value: Int?) {
+        dataStore.edit { preferences ->
+            if (value == null) preferences.remove(USER_AGE_KEY) else preferences[USER_AGE_KEY] = value
+        }
+    }
+
+    suspend fun saveDisconnectAlertEnabled(value: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[DISCONNECT_ALERT_KEY] = value
+        }
+    }
+
+    suspend fun saveDisconnectAlertSound(value: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[DISCONNECT_ALERT_SOUND_KEY] = value
+        }
+    }
+
+    suspend fun saveKeepScreenOn(value: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[KEEP_SCREEN_ON_KEY] = value
+        }
+    }
+
+    suspend fun saveHighAlertEnabled(value: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[HIGH_ALERT_ENABLED_KEY] = value
+        }
+    }
+
+    suspend fun saveLowAlertEnabled(value: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[LOW_ALERT_ENABLED_KEY] = value
+        }
+    }
+
+    suspend fun saveAutoCloudSync(value: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[AUTO_CLOUD_SYNC_KEY] = value
+        }
+    }
+
+    suspend fun saveLastDeviceName(value: String) {
+        dataStore.edit { preferences ->
+            preferences[LAST_DEVICE_NAME_KEY] = value
+        }
+    }
+
+    suspend fun rememberPairedDevice(
+        name: String,
+        address: String,
+        connectedAt: Long = System.currentTimeMillis(),
+        batteryPercent: Int? = null
+    ) {
+        dataStore.edit { preferences ->
+            val current = PairedDeviceStore.deserialize(preferences[PAIRED_DEVICES_KEY])
+            val updated = PairedDeviceStore.remember(current, name, address, connectedAt, batteryPercent)
+            preferences[PAIRED_DEVICES_KEY] = PairedDeviceStore.serialize(updated)
+            preferences[LAST_DEVICE_ADDRESS_KEY] = address
+            preferences[LAST_DEVICE_NAME_KEY] = name.ifBlank { "心率设备" }
         }
     }
 }

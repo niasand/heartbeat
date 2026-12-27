@@ -49,6 +49,18 @@ class BleConnectionManager(private val context: Context) {
     private val _sessionStartTime = MutableStateFlow<Long?>(null)
     val sessionStartTime: StateFlow<Long?> = _sessionStartTime
 
+    private val _connectedDeviceName = MutableStateFlow<String?>(null)
+    val connectedDeviceName: StateFlow<String?> = _connectedDeviceName
+
+    private val _connectedDeviceAddress = MutableStateFlow<String?>(null)
+    val connectedDeviceAddress: StateFlow<String?> = _connectedDeviceAddress
+
+    private val _batteryLevel = MutableStateFlow<Int?>(null)
+    val batteryLevel: StateFlow<Int?> = _batteryLevel
+
+    @Volatile
+    private var userInitiatedDisconnect = false
+
     private var lastHeartRateTimestamp = 0L
     private val heartbeatTimeoutMs = 20_000L
     private var heartbeatWatchJob: kotlinx.coroutines.Job? = null
@@ -69,6 +81,7 @@ class BleConnectionManager(private val context: Context) {
                 Log.e(TAG, "GATT connection failed, status=$status, newState=$newState")
                 _connectionState.value = ConnectionState.ERROR("连接失败: $status")
                 _sessionStartTime.value = null
+                _batteryLevel.value = null
                 stopHeartbeatWatch()
                 stopBeepLoop()
                 closeGatt(gatt)
@@ -84,10 +97,14 @@ class BleConnectionManager(private val context: Context) {
                     _connectionState.value = ConnectionState.CONNECTED
                     _sessionStartTime.value = System.currentTimeMillis()
                     lastConnectedDeviceAddress = gatt.device.address
+                    _connectedDeviceAddress.value = gatt.device.address
+                    _connectedDeviceName.value = safeDeviceName(gatt)
+                    userInitiatedDisconnect = false
                     reconnectAttempts = 0
                     isAutoReconnecting = false
                     _autoReconnectState.value = AutoReconnectState.IDLE
                     hasReceivedData = false
+                    disconnectedByTimeout = false
                     startHeartbeatWatch()
                     gatt.discoverServices()
                 }
@@ -95,13 +112,14 @@ class BleConnectionManager(private val context: Context) {
                     Log.d(TAG, "Disconnected from device")
                     _connectionState.value = ConnectionState.DISCONNECTED
                     _sessionStartTime.value = null
+                    _batteryLevel.value = null
+                    _heartRateFlow.value = null
                     stopHeartbeatWatch()
                     stopBeepLoop()
                     closeGatt(gatt)
                     if (autoReconnectEnabled && lastConnectedDeviceAddress != null && !isAutoReconnecting) {
                         startAutoReconnect()
                     }
-                    disconnectedByTimeout = false
                 }
                 else -> {
                     Log.d(TAG, "Connection state changed: $newState, status: $status")
@@ -135,6 +153,35 @@ class BleConnectionManager(private val context: Context) {
             @Suppress("DEPRECATION")
             handleHeartRateCharacteristic(characteristic, characteristic.value)
         }
+
+        override fun onDescriptorWrite(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int
+        ) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                readBatteryLevel(gatt)
+            }
+        }
+
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int
+        ) {
+            handleBatteryRead(characteristic, value, status)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            @Suppress("DEPRECATION")
+            handleBatteryRead(characteristic, characteristic.value, status)
+        }
     }
 
     private fun handleHeartRateCharacteristic(
@@ -144,13 +191,13 @@ class BleConnectionManager(private val context: Context) {
         if (characteristic.uuid != HeartRateData.HEART_RATE_MEASUREMENT_UUID) return
         if (value == null) return
         try {
-            val heartRate = HeartRateData.parseFromBLEData(value)
-            _heartRateFlow.value = HeartRateData(heartRate)
+            val measurement = HeartRateData.parseMeasurement(value)
+            _heartRateFlow.value = measurement
             lastHeartRateTimestamp = System.currentTimeMillis()
             hasReceivedData = true
             if (isBeepEnabled) {
                 ensureBeepLoopRunning()
-                currentBeepInterval = calculateBeepInterval(heartRate)
+                currentBeepInterval = calculateBeepInterval(measurement.value)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse heart rate", e)
@@ -251,6 +298,7 @@ class BleConnectionManager(private val context: Context) {
     }
 
     fun disconnect() {
+        userInitiatedDisconnect = true
         autoReconnectEnabled = false
         isAutoReconnecting = false
         _autoReconnectState.value = AutoReconnectState.IDLE
@@ -260,7 +308,13 @@ class BleConnectionManager(private val context: Context) {
         closeExistingGatt(disconnectFirst = true)
         _connectionState.value = ConnectionState.DISCONNECTED
         _sessionStartTime.value = null
+        _heartRateFlow.value = null
+        _batteryLevel.value = null
     }
+
+    fun wasUserInitiatedDisconnect(): Boolean = userInitiatedDisconnect
+
+    fun wasDisconnectedByTimeout(): Boolean = disconnectedByTimeout
 
     fun disconnectWithAutoReconnect() {
         closeExistingGatt(disconnectFirst = true)
@@ -317,6 +371,39 @@ class BleConnectionManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    private fun readBatteryLevel(gatt: BluetoothGatt) {
+        val batteryService = gatt.getService(HeartRateData.BATTERY_SERVICE_UUID) ?: return
+        val batteryChar = batteryService.getCharacteristic(HeartRateData.BATTERY_LEVEL_UUID) ?: return
+        try {
+            gatt.readCharacteristic(batteryChar)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read battery level", e)
+        }
+    }
+
+    private fun handleBatteryRead(
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray?,
+        status: Int
+    ) {
+        if (characteristic.uuid != HeartRateData.BATTERY_LEVEL_UUID) return
+        if (status != BluetoothGatt.GATT_SUCCESS || value == null || value.isEmpty()) return
+        val percent = value[0].toInt() and 0xFF
+        if (percent in 0..100) {
+            _batteryLevel.value = percent
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun safeDeviceName(gatt: BluetoothGatt): String {
+        return try {
+            gatt.device.name?.takeIf { it.isNotBlank() } ?: "心率设备"
+        } catch (_: SecurityException) {
+            "心率设备"
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private fun closeExistingGatt(disconnectFirst: Boolean = true) {
         val gatt = bluetoothGatt ?: return
         try {
@@ -360,6 +447,8 @@ class BleConnectionManager(private val context: Context) {
                     disconnectedByTimeout = true
                     _connectionState.value = ConnectionState.DISCONNECTED
                     _sessionStartTime.value = null
+                    _heartRateFlow.value = null
+                    _batteryLevel.value = null
                     stopHeartbeatWatch()
                     stopBeepLoop()
                     closeExistingGatt(disconnectFirst = true)

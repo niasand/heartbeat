@@ -40,6 +40,9 @@ interface HeartRateDao {
     @Query("SELECT * FROM heart_rates WHERE timestamp >= :startTime AND timestamp <= :endTime ORDER BY timestamp DESC")
     fun getHeartRatesBetween(startTime: Long, endTime: Long): Flow<List<HeartRateEntity>>
 
+    @Query("SELECT * FROM heart_rates WHERE timestamp >= :startTime AND timestamp <= :endTime ORDER BY timestamp ASC")
+    suspend fun getHeartRatesBetweenSync(startTime: Long, endTime: Long): List<HeartRateEntity>
+
     /**
      * 获取最近N条心率数据
      */

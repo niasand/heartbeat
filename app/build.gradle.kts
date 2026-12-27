@@ -47,8 +47,8 @@ android {
         applicationId = "com.heartratemonitor"
         minSdk = 29
         targetSdk = 34
-        versionCode = 17
-        versionName = "1.2.5"
+        versionCode = 18
+        versionName = "1.2.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -153,4 +153,9 @@ dependencies {
     // Vico Charts
     implementation("com.patrykandpatrick.vico:compose-m3:1.14.0")
     implementation("com.patrykandpatrick.vico:core:1.14.0")
+
+    // Background auto cloud sync
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+
+    testImplementation("org.xerial:sqlite-jdbc:3.45.3.0")
 }

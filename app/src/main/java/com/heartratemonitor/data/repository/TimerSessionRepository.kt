@@ -11,12 +11,25 @@ import javax.inject.Singleton
 class TimerSessionRepository @Inject constructor(
     private val timerSessionDao: TimerSessionDao
 ) {
-    suspend fun saveSession(durationSeconds: Int, tag: String? = null) {
+    suspend fun saveSession(
+        durationSeconds: Int,
+        tag: String? = null,
+        startTimeMillis: Long? = null,
+        endTimeMillis: Long? = null,
+        avgHeartRate: Int? = null,
+        maxHeartRate: Int? = null,
+        minHeartRate: Int? = null
+    ) {
         timerSessionDao.insert(
             TimerSessionEntity(
-                timestamp = System.currentTimeMillis(),
+                timestamp = endTimeMillis ?: System.currentTimeMillis(),
                 durationSeconds = durationSeconds,
-                tag = tag?.takeIf { it.isNotBlank() }
+                tag = tag?.takeIf { it.isNotBlank() },
+                startTimeMillis = startTimeMillis,
+                endTimeMillis = endTimeMillis,
+                avgHeartRate = avgHeartRate,
+                maxHeartRate = maxHeartRate,
+                minHeartRate = minHeartRate
             )
         )
     }
