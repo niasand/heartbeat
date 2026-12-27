@@ -100,8 +100,10 @@ class PreferencesManager @Inject constructor(
         private val LAST_SYNC_TIME_KEY = longPreferencesKey("last_sync_time")
         // 心率声音开关
         private val HEARTBEAT_SOUND_KEY = booleanPreferencesKey("heartbeat_sound_enabled")
-        // 硅基流动 API Key（用于语音计时解析）
+        // 旧版硅基流动 API Key（仅迁移到加密存储，不再用于解析）
         private val SILICONFLOW_API_KEY = stringPreferencesKey("siliconflow_api_key")
+        // DeepSeek API Key 明文遗留键（迁移到加密存储后删除）
+        private val DEEPSEEK_API_KEY = stringPreferencesKey("deepseek_api_key")
         // 最近使用的倒计时标签（逗号分隔，最多 5 个）
         private val RECENT_TIMER_TAGS_KEY = stringPreferencesKey("recent_timer_tags")
         private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
@@ -182,9 +184,12 @@ class PreferencesManager @Inject constructor(
     }
 
     /**
-     * 获取硅基流动 API Key
+     * 获取 DeepSeek API Key
      */
-    val siliconFlowApiKeyFlow: Flow<String?> = secureCredentialStore.siliconFlowApiKeyFlow
+    val deepSeekApiKeyFlow: Flow<String?> = secureCredentialStore.deepSeekApiKeyFlow
+
+    val hasLegacySiliconFlowApiKey: Boolean
+        get() = secureCredentialStore.hasLegacySiliconFlowApiKey()
 
     val syncTokenFlow: Flow<String?> = secureCredentialStore.syncTokenFlow
 
@@ -285,10 +290,17 @@ class PreferencesManager @Inject constructor(
         }
         scope.launch {
             dataStore.data.collect { preferences ->
-                val legacy = preferences[SILICONFLOW_API_KEY]
-                if (!legacy.isNullOrBlank()) {
-                    secureCredentialStore.migrateLegacySiliconFlowApiKey(legacy)
+                val legacySiliconFlow = preferences[SILICONFLOW_API_KEY]
+                if (!legacySiliconFlow.isNullOrBlank()) {
+                    secureCredentialStore.migrateLegacySiliconFlowApiKey(legacySiliconFlow)
                     dataStore.edit { it.remove(SILICONFLOW_API_KEY) }
+                }
+                val legacyDeepSeek = preferences[DEEPSEEK_API_KEY]
+                if (!legacyDeepSeek.isNullOrBlank()) {
+                    if (secureCredentialStore.getDeepSeekApiKey().isNullOrBlank()) {
+                        secureCredentialStore.saveDeepSeekApiKey(legacyDeepSeek)
+                    }
+                    dataStore.edit { it.remove(DEEPSEEK_API_KEY) }
                 }
             }
         }
@@ -359,11 +371,12 @@ class PreferencesManager @Inject constructor(
     }
 
     /**
-     * 保存硅基流动 API Key
+     * 保存 DeepSeek API Key
      */
-    suspend fun saveSiliconFlowApiKey(value: String) {
-        secureCredentialStore.saveSiliconFlowApiKey(value)
+    suspend fun saveDeepSeekApiKey(value: String) {
+        secureCredentialStore.saveDeepSeekApiKey(value)
         dataStore.edit { preferences ->
+            preferences.remove(DEEPSEEK_API_KEY)
             preferences.remove(SILICONFLOW_API_KEY)
         }
     }

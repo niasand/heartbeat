@@ -36,13 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import android.widget.Toast
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalFocusManager
@@ -87,11 +84,9 @@ class SettingsActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
-    val highThreshold by viewModel.highThreshold.collectAsState()
-    val lowThreshold by viewModel.lowThreshold.collectAsState()
     val themeColor by viewModel.themeColor.collectAsState()
     val savedSoundUri by viewModel.timerSoundUri.collectAsState()
-    val siliconFlowApiKey by viewModel.siliconFlowApiKey.collectAsState()
+    val deepSeekApiKey by viewModel.deepSeekApiKey.collectAsState()
     val syncToken by viewModel.syncToken.collectAsState()
     val heartbeatSoundEnabled by viewModel.heartbeatSoundEnabled.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
@@ -101,7 +96,6 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
     val disconnectAlertSound by viewModel.disconnectAlertSound.collectAsState()
     val keepScreenOn by viewModel.keepScreenOn.collectAsState()
     val highAlertEnabled by viewModel.highAlertEnabled.collectAsState()
-    val lowAlertEnabled by viewModel.lowAlertEnabled.collectAsState()
     val autoCloudSync by viewModel.autoCloudSync.collectAsState()
     val recentAlerts by viewModel.recentAlerts.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
@@ -113,16 +107,6 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
     LaunchedEffect(userAge) { ageInput = userAge?.toString().orEmpty() }
     val focusManager = LocalFocusManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
-
-    var highThresholdInput by remember { mutableStateOf(highThreshold.toString()) }
-    var lowThresholdInput by remember { mutableStateOf(lowThreshold.toString()) }
-
-    LaunchedEffect(highThreshold) {
-        highThresholdInput = highThreshold.toString()
-    }
-    LaunchedEffect(lowThreshold) {
-        lowThresholdInput = lowThreshold.toString()
-    }
 
     Scaffold(
         topBar = {
@@ -150,60 +134,10 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = {
                         focusManager.clearFocus()
-                        val high = highThresholdInput.toIntOrNull()
-                        val low = lowThresholdInput.toIntOrNull()
-                        if (high != null && low != null) {
-                            if (!viewModel.saveThresholds(low, high)) {
-                                Toast.makeText(context, "阈值需在 30–240 且低阈值小于高阈值", Toast.LENGTH_SHORT).show()
-                            }
-                        }
                     })
                 },
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 心率阈值设置卡片
-            SettingsCard(title = "心率阈值设置") {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    // 高心率阈值
-                    ThresholdSettingItem(
-                        label = stringResource(R.string.threshold_high),
-                        value = highThresholdInput,
-                        onValueChange = {
-                            if (it.all { char -> char.isDigit() } || it.isEmpty()) {
-                                highThresholdInput = it
-                            }
-                        },
-                        onSave = {
-                            highThresholdInput.toIntOrNull()?.let { value ->
-                                if (!viewModel.saveHighThreshold(value)) {
-                                    Toast.makeText(context, "高阈值需在 30–240 且大于低阈值", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    )
-
-                    Divider()
-
-                    // 低心率阈值
-                    ThresholdSettingItem(
-                        label = stringResource(R.string.threshold_low),
-                        value = lowThresholdInput,
-                        onValueChange = {
-                            if (it.all { char -> char.isDigit() } || it.isEmpty()) {
-                                lowThresholdInput = it
-                            }
-                        },
-                        onSave = {
-                            lowThresholdInput.toIntOrNull()?.let { value ->
-                                if (!viewModel.saveLowThreshold(value)) {
-                                    Toast.makeText(context, "低阈值需在 30–240 且小于高阈值", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-
             SettingsCard(title = "主题模式") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     com.heartratemonitor.ui.theme.ThemeMode.entries.forEach { mode ->
@@ -227,7 +161,7 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
             SettingsCard(title = "最大心率与分区") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "用于 Zone 1–5 计算。可直接填写最大心率，或用年龄估算（220 − 年龄）。",
+                        text = "用于 Zone 1–5 计算，也是高心率提醒阈值。只有心率超过最大心率时才会提醒。可直接填写最大心率，或用年龄估算（220 − 年龄）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -267,8 +201,7 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
 
             SettingsCard(title = "提醒与屏幕") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingSwitchRow("高心率提醒", highAlertEnabled) { viewModel.saveHighAlertEnabled(it) }
-                    SettingSwitchRow("低心率提醒", lowAlertEnabled) { viewModel.saveLowAlertEnabled(it) }
+                    SettingSwitchRow("高心率提醒（超过最大心率）", highAlertEnabled) { viewModel.saveHighAlertEnabled(it) }
                     SettingSwitchRow("断开 / 无数据提醒", disconnectAlertEnabled) { viewModel.saveDisconnectAlertEnabled(it) }
                     SettingSwitchRow("断开提醒播放声音", disconnectAlertSound) { viewModel.saveDisconnectAlertSound(it) }
                     SettingSwitchRow("监测或倒计时期间保持屏幕常亮", keepScreenOn) { viewModel.saveKeepScreenOn(it) }
@@ -338,16 +271,23 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                 onSaveSound = { uri -> viewModel.saveTimerSoundUri(uri.toString()) }
             )
 
-            // 硅基流动 API Key 设置卡片
+            // DeepSeek API Key 设置卡片
             SettingsCard(title = "AI 解析") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "智能计时输入事件和时间后，使用 AI 解析事件名和时长。配置硅基流动 API Key 以启用此功能。",
+                        text = "智能计时 / 智能闹钟会调用 DeepSeek 开放平台解析事件。请填写 DeepSeek API Key（platform.deepseek.com）。Key 仅保存在本机加密存储中。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    var apiKeyInput by remember { mutableStateOf(siliconFlowApiKey ?: "") }
-                    val currentApiKey = siliconFlowApiKey
+                    if (viewModel.hasLegacySiliconFlowApiKey && deepSeekApiKey.isNullOrBlank()) {
+                        Text(
+                            text = "检测到此前保存的其他服务商 Key，无法用于 DeepSeek。请重新填写 DeepSeek API Key。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    var apiKeyInput by remember { mutableStateOf(deepSeekApiKey ?: "") }
+                    val currentApiKey = deepSeekApiKey
                     LaunchedEffect(currentApiKey) {
                         if (apiKeyInput.isEmpty() && !currentApiKey.isNullOrEmpty()) {
                             apiKeyInput = currentApiKey
@@ -357,16 +297,16 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("API Key") },
+                        label = { Text("DeepSeek API Key") },
                         singleLine = true,
                         placeholder = { Text("sk-...") },
                         visualTransformation = PasswordVisualTransformation()
                     )
                     Button(
-                        onClick = { viewModel.saveSiliconFlowApiKey(apiKeyInput.trim()) },
+                        onClick = { viewModel.saveDeepSeekApiKey(apiKeyInput.trim()) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("保存 API Key")
+                        Text("保存 DeepSeek API Key")
                     }
                 }
             }
@@ -470,7 +410,7 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "• 高心率阈值必须大于低心率阈值\n• 阈值设置后，超出范围时App会震动和语音提醒\n• 主题颜色会实时应用到整个App",
+                        text = "• 心率超过最大心率时，App 会震动和语音提醒\n• 心率过低不会触发提醒\n• 主题颜色会实时应用到整个App",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -514,48 +454,6 @@ fun SettingsCard(
             Spacer(modifier = Modifier.height(12.dp))
             content()
         }
-    }
-}
-
-@Composable
-fun ThresholdSettingItem(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    onSave: () -> Unit
-) {
-    var wasFocused by remember { mutableStateOf(false) }
-    
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                .onFocusChanged { state ->
-                    if (state.isFocused) {
-                        wasFocused = true
-                    } else if (wasFocused) {
-                        wasFocused = false
-                        onSave()
-                    }
-                },
-            label = { Text("BPM") },
-            singleLine = true,
-            suffix = { Text("BPM") },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { onSave() }
-            )
-        )
     }
 }
 

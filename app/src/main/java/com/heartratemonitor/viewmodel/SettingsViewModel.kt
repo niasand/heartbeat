@@ -9,7 +9,6 @@ import com.heartratemonitor.data.sync.SyncRepository
 import com.heartratemonitor.service.AutoSyncWorker
 import com.heartratemonitor.ui.theme.ThemeMode
 import com.heartratemonitor.util.HeartRateZones
-import com.heartratemonitor.util.ThresholdValidator
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.map
@@ -32,21 +31,17 @@ class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
-    val highThreshold: StateFlow<Int> = preferencesManager.highThresholdFlow.stateIn(
-        viewModelScope, SharingStarted.Eagerly, PreferencesManager.DEFAULT_HIGH_THRESHOLD
-    )
-    val lowThreshold: StateFlow<Int> = preferencesManager.lowThresholdFlow.stateIn(
-        viewModelScope, SharingStarted.Eagerly, PreferencesManager.DEFAULT_LOW_THRESHOLD
-    )
     val themeColor: StateFlow<String> = preferencesManager.themeColorFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, PreferencesManager.DEFAULT_THEME_COLOR
     )
     val timerSoundUri: StateFlow<String?> = preferencesManager.timerSoundUriFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, null
     )
-    val siliconFlowApiKey: StateFlow<String?> = preferencesManager.siliconFlowApiKeyFlow.stateIn(
+    val deepSeekApiKey: StateFlow<String?> = preferencesManager.deepSeekApiKeyFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, null
     )
+    val hasLegacySiliconFlowApiKey: Boolean
+        get() = preferencesManager.hasLegacySiliconFlowApiKey
     val syncToken: StateFlow<String?> = preferencesManager.syncTokenFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, null
     )
@@ -77,9 +72,6 @@ class SettingsViewModel @Inject constructor(
     val highAlertEnabled: StateFlow<Boolean> = preferencesManager.highAlertEnabledFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, PreferencesManager.DEFAULT_HIGH_ALERT_ENABLED
     )
-    val lowAlertEnabled: StateFlow<Boolean> = preferencesManager.lowAlertEnabledFlow.stateIn(
-        viewModelScope, SharingStarted.Eagerly, PreferencesManager.DEFAULT_LOW_ALERT_ENABLED
-    )
     val autoCloudSync: StateFlow<Boolean> = preferencesManager.autoCloudSyncFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, PreferencesManager.DEFAULT_AUTO_CLOUD_SYNC
     )
@@ -98,27 +90,6 @@ class SettingsViewModel @Inject constructor(
 
     val localBackupTime: String?
         get() = syncRepository.getLocalBackupTime()
-
-    fun saveThresholds(low: Int, high: Int): Boolean {
-        if (!ThresholdValidator.isValidRange(low, high)) return false
-        viewModelScope.launch {
-            preferencesManager.saveLowThreshold(low)
-            preferencesManager.saveHighThreshold(high)
-        }
-        return true
-    }
-
-    fun saveHighThreshold(value: Int): Boolean {
-        if (!ThresholdValidator.isValidRange(lowThreshold.value, value)) return false
-        viewModelScope.launch { preferencesManager.saveHighThreshold(value) }
-        return true
-    }
-
-    fun saveLowThreshold(value: Int): Boolean {
-        if (!ThresholdValidator.isValidRange(value, highThreshold.value)) return false
-        viewModelScope.launch { preferencesManager.saveLowThreshold(value) }
-        return true
-    }
 
     fun saveThemeColor(value: String) {
         viewModelScope.launch { preferencesManager.saveThemeColor(value) }
@@ -159,10 +130,6 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesManager.saveHighAlertEnabled(value) }
     }
 
-    fun saveLowAlertEnabled(value: Boolean) {
-        viewModelScope.launch { preferencesManager.saveLowAlertEnabled(value) }
-    }
-
     fun saveAutoCloudSync(value: Boolean) {
         viewModelScope.launch {
             preferencesManager.saveAutoCloudSync(value)
@@ -178,8 +145,8 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesManager.saveTimerSoundUri(value) }
     }
 
-    fun saveSiliconFlowApiKey(value: String) {
-        viewModelScope.launch { preferencesManager.saveSiliconFlowApiKey(value) }
+    fun saveDeepSeekApiKey(value: String) {
+        viewModelScope.launch { preferencesManager.saveDeepSeekApiKey(value) }
     }
 
     fun saveSyncToken(value: String) {

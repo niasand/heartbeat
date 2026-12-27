@@ -4,10 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.filled.Favorite
@@ -94,8 +92,8 @@ fun HeartRateScreen(viewModel: HeartRateViewModel = viewModel()) {
 
     val timerIsRunning: Boolean = timerServiceState is TimerCountdownService.TimerServiceState.RUNNING
 
-    // 读取硅基流动 API Key
-    val siliconFlowApiKey by viewModel.siliconFlowApiKey.collectAsState()
+    // 读取 DeepSeek API Key
+    val deepSeekApiKey by viewModel.deepSeekApiKey.collectAsState()
 
     // 倒计时完成：Toast + 重置输入
     // 用 wasTimerActive 替代 wasTimerCompleted，避免后台完成时错过 COMPLETED 状态导致输入不重置
@@ -125,6 +123,11 @@ fun HeartRateScreen(viewModel: HeartRateViewModel = viewModel()) {
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    actionIconContentColor = MaterialTheme.colorScheme.primary
+                ),
                 title = {
                     Text(
                         stringResource(R.string.app_name),
@@ -145,24 +148,36 @@ fun HeartRateScreen(viewModel: HeartRateViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                val navItemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 NavigationBarItem(
                     icon = { Icon(Icons.Default.Favorite, contentDescription = null) },
                     label = { Text("实时") },
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 }
+                    onClick = { selectedTab = 0 },
+                    colors = navItemColors
                 )
                 NavigationBarItem(
                     icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
                     label = { Text(stringResource(R.string.history)) },
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 }
+                    onClick = { selectedTab = 1 },
+                    colors = navItemColors
                 )
                 NavigationBarItem(
                     icon = { Icon(Icons.Outlined.Notifications, contentDescription = null) },
                     label = { Text("计时") },
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 }
+                    onClick = { selectedTab = 2 },
+                    colors = navItemColors
                 )
             }
         }
@@ -225,7 +240,7 @@ fun HeartRateScreen(viewModel: HeartRateViewModel = viewModel()) {
                             viewModel.addRecentTimerTag(tag)
                         }
                     ),
-                    siliconFlowApiKey ?: ""
+                    deepSeekApiKey ?: ""
                 )
                 1 -> HeartRateHistoryScreen(viewModel)
                 2 -> TimerHistoryScreen(viewModel)
@@ -252,7 +267,7 @@ private fun ActiveAlarmCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.tertiaryContainer
         )
@@ -260,9 +275,9 @@ private fun ActiveAlarmCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 imageVector = Icons.Outlined.Notifications,
@@ -271,16 +286,16 @@ private fun ActiveAlarmCard(
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = "当前闹钟",
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.72f)
                 )
                 Text(
                     text = alarm.label,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onTertiaryContainer
                 )
@@ -340,8 +355,6 @@ private fun HeartRateLiveCard(
 ) {
     val currentHeartRate by viewModel.currentHeartRate.collectAsState()
     val recentHeartRates by viewModel.recentHeartRates.collectAsState()
-    val highThreshold by viewModel.highThreshold.collectAsState()
-    val lowThreshold by viewModel.lowThreshold.collectAsState()
     val maxHeartRate by viewModel.maxHeartRate.collectAsState()
     val batteryLevel by viewModel.batteryLevel.collectAsState()
     val hrv by viewModel.hrvRmssdMs.collectAsState()
@@ -349,99 +362,138 @@ private fun HeartRateLiveCard(
     val zone = currentHeartRate?.let { com.heartratemonitor.util.HeartRateZones.zoneFor(it, maxHeartRate) } ?: 0
     val zoneProgress = currentHeartRate?.let { com.heartratemonitor.util.HeartRateZones.zoneProgress(it, maxHeartRate) } ?: 0f
 
+    val reconnectFailed = autoReconnectState is AutoReconnectState.FAILED &&
+        connectionState !is ConnectionState.CONNECTED &&
+        connectionState !is ConnectionState.CONNECTING
+    val connectionDotColor = when {
+        connectionState is ConnectionState.CONNECTED -> MaterialTheme.colorScheme.primary
+        connectionState is ConnectionState.CONNECTING -> MaterialTheme.colorScheme.secondary
+        reconnectFailed || connectionState is ConnectionState.ERROR -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.45f)
+    }
+    val heartRate = currentHeartRate
+    val chartColor = when {
+        heartRate == null -> MaterialTheme.colorScheme.primary
+        heartRate > maxHeartRate -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 280.dp)
             .clickable(onClick = onOpenDeviceScan),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer
         )
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when (connectionState) {
-                            is ConnectionState.CONNECTED -> AppColors.HeartRateNormal
-                            is ConnectionState.CONNECTING -> AppColors.HeartRateHigh
-                            else -> Color.Gray
-                        }
-                    )
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            HeartRateValueText(
-                heartRate = currentHeartRate,
-                highThreshold = highThreshold,
-                lowThreshold = lowThreshold
-            )
-            Text(
-                text = stringResource(R.string.bpm),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-            )
-            HeartRateMiniChart(samples = recentHeartRates)
-            Spacer(modifier = Modifier.height(8.dp))
-            if (currentHeartRate != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                ) {
-                    Text(
-                        text = if (zone == 0) "恢复区" else "Zone $zone · ${com.heartratemonitor.util.HeartRateZones.zoneLabel(zone)}",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { zoneProgress },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.7f)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(connectionDotColor)
                 )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = when (connectionState) {
-                    is ConnectionState.CONNECTED -> stringResource(R.string.connected)
-                    is ConnectionState.CONNECTING -> {
-                        when (autoReconnectState) {
-                            is AutoReconnectState.RECONNECTING -> "自动重连中..."
-                            else -> stringResource(R.string.connecting)
+                Text(
+                    text = when (connectionState) {
+                        is ConnectionState.CONNECTED -> stringResource(R.string.connected)
+                        is ConnectionState.CONNECTING -> {
+                            when (autoReconnectState) {
+                                is AutoReconnectState.RECONNECTING -> "自动重连中..."
+                                else -> stringResource(R.string.connecting)
+                            }
                         }
-                    }
-                    else -> if (autoReconnectState is AutoReconnectState.FAILED) {
-                        "重连失败，请手动重连"
+                        else -> if (reconnectFailed) {
+                            "重连失败，请手动重连"
+                        } else {
+                            stringResource(R.string.disconnected)
+                        }
+                    },
+                    fontSize = 12.sp,
+                    color = if (reconnectFailed || connectionState is ConnectionState.ERROR) {
+                        MaterialTheme.colorScheme.error
                     } else {
-                        stringResource(R.string.disconnected)
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
                     }
-                },
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                )
+                Spacer(modifier = Modifier.weight(1f))
                 batteryLevel?.let {
-                    Text("电量 $it%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f))
+                    Text("电量 $it%", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f))
                 }
                 hrv?.let {
-                    Text("HRV ${it.toInt()} ms", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f))
+                    Text("HRV ${it.toInt()} ms", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f))
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.Start) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        HeartRateValueText(
+                            heartRate = currentHeartRate,
+                            maxHeartRate = maxHeartRate
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.bpm),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
+                    if (currentHeartRate != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = if (zone == 0) "恢复区" else "Zone $zone · ${com.heartratemonitor.util.HeartRateZones.zoneLabel(zone)}",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HeartRateMiniChart(
+                        samples = recentHeartRates,
+                        lineColor = chartColor
+                    )
+                    if (currentHeartRate != null) {
+                        LinearProgressIndicator(
+                            progress = { zoneProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        )
+                    }
+                }
+            }
+
             if (contactWarning) {
-                Spacer(modifier = Modifier.height(6.dp))
                 Surface(shape = RoundedCornerShape(10.dp), color = AppColors.Warning.copy(alpha = 0.18f)) {
                     Text(
                         text = "心率带未贴合",
@@ -452,7 +504,6 @@ private fun HeartRateLiveCard(
                 }
             }
             if (scanHint != null) {
-                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = scanHint,
                     fontSize = 12.sp,
@@ -467,31 +518,31 @@ private fun HeartRateLiveCard(
 @Composable
 private fun HeartRateValueText(
     heartRate: Int?,
-    highThreshold: Int,
-    lowThreshold: Int
+    maxHeartRate: Int
 ) {
     Text(
         text = (heartRate ?: "--").toString(),
-        fontSize = 56.sp,
+        fontSize = 44.sp,
         fontWeight = FontWeight.Bold,
         color = when {
-            heartRate == null -> Color.Gray
-            heartRate > highThreshold -> AppColors.HeartRateCritical
-            heartRate < lowThreshold -> AppColors.Warning
+            heartRate == null -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.45f)
+            heartRate > maxHeartRate -> MaterialTheme.colorScheme.error
             else -> MaterialTheme.colorScheme.onPrimaryContainer
         }
     )
 }
 
 @Composable
-private fun HeartRateMiniChart(samples: List<Int>) {
-    if (samples.size < 2) return
-    Spacer(modifier = Modifier.height(6.dp))
+private fun HeartRateMiniChart(
+    samples: List<Int>,
+    lineColor: Color
+) {
     MiniHeartRateChart(
         samples = samples,
+        lineColor = lineColor,
         modifier = Modifier
-            .fillMaxWidth(0.75f)
-            .height(42.dp)
+            .fillMaxWidth()
+            .height(36.dp)
     )
 }
 
@@ -505,7 +556,7 @@ fun RealTimeHeartRateScreen(
     connectAttemptId: Int,
     onConnectAttemptIdChange: (Int) -> Unit = {},
     timerState: TimerState,
-    siliconFlowApiKey: String = ""
+    deepSeekApiKey: String = ""
 ) {
     val context = LocalContext.current
     val recentTimerTags by viewModel.recentTimerTags.collectAsState()
@@ -657,10 +708,9 @@ fun RealTimeHeartRateScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         val scanHint = when {
             connectionState is ConnectionState.CONNECTED -> "点击可断开或切换设备"
@@ -689,6 +739,8 @@ fun RealTimeHeartRateScreen(
             onCancelAlarm = { alarm -> viewModel.cancelAlarm(alarm.id) },
             tags = recentTimerTags
         )
+
+        Spacer(modifier = Modifier.weight(1f))
     }
 
     // 设备选择对话框
@@ -759,7 +811,7 @@ fun RealTimeHeartRateScreen(
     // 语音输入对话框
     if (showVoiceInputDialog) {
         VoiceInputDialog(
-            apiKey = siliconFlowApiKey,
+            apiKey = deepSeekApiKey,
             onDismiss = { showVoiceInputDialog = false },
             onResult = { result ->
                 showVoiceInputDialog = false
@@ -784,7 +836,7 @@ fun RealTimeHeartRateScreen(
 
     if (showAlarmInputDialog) {
         SmartAlarmInputDialog(
-            apiKey = siliconFlowApiKey,
+            apiKey = deepSeekApiKey,
             onDismiss = { showAlarmInputDialog = false },
             onResult = { result ->
                 showAlarmInputDialog = false
@@ -854,7 +906,10 @@ fun CountdownTimerCard(
     onCancelAlarm: (AlarmRecordEntity) -> Unit,
     tags: List<String> = listOf("平板支撑", "煮鸡蛋", "跳绳", "烧水", "冥想", "拉伸")
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -865,13 +920,13 @@ fun CountdownTimerCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = "倒计时",
-                fontSize = 16.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
             )
@@ -891,9 +946,9 @@ fun CountdownTimerCard(
                     } else {
                         "%02d:%02d".format(minutes, seconds)
                     },
-                    fontSize = 48.sp,
+                    fontSize = 36.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (state.remainingSeconds == 0) AppColors.HeartRateCritical
+                    color = if (state.remainingSeconds == 0) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSecondaryContainer
                 )
                 Spacer(modifier = Modifier.weight(1f))
@@ -935,13 +990,15 @@ fun CountdownTimerCard(
                             }
                         }
                     },
-                    modifier = Modifier.width(64.dp),
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(52.dp),
                     singleLine = true,
                     enabled = !state.isRunning,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 16.sp, textAlign = TextAlign.Center)
                 )
-                Text("分", fontSize = 14.sp)
+                Text("分", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
                 OutlinedTextField(
                     value = state.inputSeconds,
                     onValueChange = { text ->
@@ -955,13 +1012,15 @@ fun CountdownTimerCard(
                             }
                         }
                     },
-                    modifier = Modifier.width(64.dp),
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(52.dp),
                     singleLine = true,
                     enabled = !state.isRunning,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 16.sp, textAlign = TextAlign.Center)
                 )
-                Text("秒", fontSize = 14.sp)
+                Text("秒", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
             }
         }
     }
@@ -981,10 +1040,10 @@ fun CountdownTimerCard(
             readOnly = false,
             modifier = Modifier
                 .menuAnchor(MenuAnchorType.PrimaryEditable, enabled = !state.isRunning)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .height(52.dp),
             singleLine = true,
-            label = { Text("计时标签") },
-            placeholder = { Text("输入或选择标签") },
+            placeholder = { Text("计时标签：输入或选择") },
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, textAlign = TextAlign.Center),
             enabled = !state.isRunning,
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = tagExpanded) }
@@ -1020,11 +1079,13 @@ fun CountdownTimerCard(
     // 智能计时 / 智能闹钟：同级次级入口，并排各占一半，避免与卡片内「开始」主按钮抢视觉权重
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         OutlinedButton(
             onClick = onShowVoiceDialog,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .height(40.dp),
             enabled = !state.isRunning
         ) {
             Icon(
@@ -1038,7 +1099,9 @@ fun CountdownTimerCard(
 
         OutlinedButton(
             onClick = onShowAlarmDialog,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .height(40.dp),
             enabled = !state.isRunning
         ) {
             Icon(

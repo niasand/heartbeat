@@ -144,6 +144,7 @@ fun HeartRateMonitorApp(viewModel: HeartRateViewModel) {
         }
     }
 
+    // Collect themeColor/themeMode Flows so Settings changes apply as soon as MainActivity resumes.
     HeartRateMonitorTheme(themeColor = themeColor, themeMode = themeMode) {
         HeartRateScreen(viewModel = viewModel)
     }

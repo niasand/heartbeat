@@ -41,7 +41,7 @@ private enum class DialogPhase {
 }
 
 /**
- * Text input dialog that sends user input to Silicon Flow DeepSeek-V2.5
+ * Text input dialog that sends user input to DeepSeek
  * for natural-language timer command parsing.
  */
 @Composable
@@ -62,7 +62,7 @@ fun VoiceInputDialog(
         val text = inputText.trim()
         if (text.isBlank()) return
         if (apiKey.isBlank()) {
-            errorMessage = "请先在设置中配置 AI 语音解析的 API Key"
+            errorMessage = "请先在设置中配置 DeepSeek API Key"
             return
         }
         phase = DialogPhase.PARSING
@@ -199,7 +199,7 @@ fun SmartAlarmInputDialog(
             } else {
                 phase = DialogPhase.PARSE_FAILED
                 errorMessage = if (apiKey.isBlank()) {
-                    "请写清楚闹钟时间，或先在设置中配置 AI 语音解析的 API Key"
+                    "请写清楚闹钟时间，或先在设置中配置 DeepSeek API Key"
                 } else {
                     "无法从输入中提取闹钟时间，请重试"
                 }
