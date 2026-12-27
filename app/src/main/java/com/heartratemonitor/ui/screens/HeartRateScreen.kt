@@ -355,8 +355,6 @@ private fun HeartRateLiveCard(
 ) {
     val currentHeartRate by viewModel.currentHeartRate.collectAsState()
     val recentHeartRates by viewModel.recentHeartRates.collectAsState()
-    val highThreshold by viewModel.highThreshold.collectAsState()
-    val lowThreshold by viewModel.lowThreshold.collectAsState()
     val maxHeartRate by viewModel.maxHeartRate.collectAsState()
     val batteryLevel by viewModel.batteryLevel.collectAsState()
     val hrv by viewModel.hrvRmssdMs.collectAsState()
@@ -376,8 +374,7 @@ private fun HeartRateLiveCard(
     val heartRate = currentHeartRate
     val chartColor = when {
         heartRate == null -> MaterialTheme.colorScheme.primary
-        heartRate > highThreshold -> MaterialTheme.colorScheme.error
-        heartRate < lowThreshold -> AppColors.Warning
+        heartRate > maxHeartRate -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.primary
     }
 
@@ -448,8 +445,7 @@ private fun HeartRateLiveCard(
                     Row(verticalAlignment = Alignment.Bottom) {
                         HeartRateValueText(
                             heartRate = currentHeartRate,
-                            highThreshold = highThreshold,
-                            lowThreshold = lowThreshold
+                            maxHeartRate = maxHeartRate
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
@@ -522,8 +518,7 @@ private fun HeartRateLiveCard(
 @Composable
 private fun HeartRateValueText(
     heartRate: Int?,
-    highThreshold: Int,
-    lowThreshold: Int
+    maxHeartRate: Int
 ) {
     Text(
         text = (heartRate ?: "--").toString(),
@@ -531,8 +526,7 @@ private fun HeartRateValueText(
         fontWeight = FontWeight.Bold,
         color = when {
             heartRate == null -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.45f)
-            heartRate > highThreshold -> MaterialTheme.colorScheme.error
-            heartRate < lowThreshold -> AppColors.Warning
+            heartRate > maxHeartRate -> MaterialTheme.colorScheme.error
             else -> MaterialTheme.colorScheme.onPrimaryContainer
         }
     )

@@ -25,6 +25,7 @@ import com.heartratemonitor.data.HeartRateIngestor
 import com.heartratemonitor.data.dao.AlertEventDao
 import com.heartratemonitor.data.entity.AlertEventEntity
 import com.heartratemonitor.data.entity.AlertEventType
+import com.heartratemonitor.util.HeartRateAlertEvaluator
 import com.heartratemonitor.util.HeartRateValidator
 import com.heartratemonitor.util.NotificationThrottle
 import dagger.hilt.android.AndroidEntryPoint
@@ -195,8 +196,10 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
                     }
                     val previousBpm = lastNotifiedHeartRate
                     lastNotifiedHeartRate = data.value
-                    val alert = data.value > preferencesManager.cachedHighThreshold ||
-                        data.value < preferencesManager.cachedLowThreshold
+                    val alert = HeartRateAlertEvaluator.isHighHeartRate(
+                        data.value,
+                        preferencesManager.cachedMaxHeartRate
+                    )
                     updateNotification(data.value, force = alert, previousBpm = previousBpm)
                     checkThresholds(data.value)
                 }
@@ -205,32 +208,22 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun checkThresholds(heartRate: Int) {
-        if (!HeartRateValidator.isValid(heartRate)) return
-
-        val highThreshold = preferencesManager.cachedHighThreshold
-        val lowThreshold = preferencesManager.cachedLowThreshold
-
-        if (heartRate in lowThreshold..highThreshold) {
-            return
-        }
-
         val now = System.currentTimeMillis()
-        if (now - lastAlertTime < alertCooldown) {
+        if (!HeartRateAlertEvaluator.shouldTriggerHighAlert(
+                heartRate = heartRate,
+                maxHeartRate = preferencesManager.cachedMaxHeartRate,
+                highAlertEnabled = preferencesManager.cachedHighAlertEnabled,
+                nowMillis = now,
+                lastAlertTimeMillis = lastAlertTime,
+                cooldownMs = alertCooldown
+            )
+        ) {
             return
         }
 
-        when {
-            heartRate > highThreshold && preferencesManager.cachedHighAlertEnabled -> {
-                triggerAlert("心率过高警告，当前心率$heartRate")
-                recordAlert(AlertEventType.HIGH_HR, heartRate, "心率过高：$heartRate BPM")
-                lastAlertTime = now
-            }
-            heartRate < lowThreshold && preferencesManager.cachedLowAlertEnabled -> {
-                triggerAlert("心率过低警告，当前心率$heartRate")
-                recordAlert(AlertEventType.LOW_HR, heartRate, "心率过低：$heartRate BPM")
-                lastAlertTime = now
-            }
-        }
+        triggerAlert("心率过高警告，当前心率$heartRate")
+        recordAlert(AlertEventType.HIGH_HR, heartRate, "心率过高：$heartRate BPM")
+        lastAlertTime = now
     }
 
     private fun maybeAlertDisconnect() {

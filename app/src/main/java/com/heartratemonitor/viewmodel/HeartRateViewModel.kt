@@ -33,7 +33,6 @@ import com.heartratemonitor.ble.DeviceInfo
 import com.heartratemonitor.ble.ConnectionState
 import com.heartratemonitor.ble.AutoReconnectState
 import com.heartratemonitor.util.HeartRateValidator
-import com.heartratemonitor.util.ThresholdValidator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -175,18 +174,6 @@ class HeartRateViewModel @Inject constructor(
 
     private val _serviceState = MutableStateFlow<ServiceState>(ServiceState.IDLE)
     val serviceState: StateFlow<ServiceState> = _serviceState
-
-    val highThreshold: StateFlow<Int> = preferencesManager.highThresholdFlow.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        PreferencesManager.DEFAULT_HIGH_THRESHOLD
-    )
-
-    val lowThreshold: StateFlow<Int> = preferencesManager.lowThresholdFlow.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        PreferencesManager.DEFAULT_LOW_THRESHOLD
-    )
 
     val themeColor: StateFlow<String> = preferencesManager.themeColorFlow.stateIn(
         viewModelScope,
@@ -603,39 +590,6 @@ class HeartRateViewModel @Inject constructor(
             min = recentEntities.minOfOrNull { it.heartRate } ?: 0,
             count = recentEntities.size
         )
-    }
-
-    /**
-     * 保存高心率阈值
-     */
-    fun saveHighThreshold(value: Int): Boolean {
-        val low = lowThreshold.value
-        if (!ThresholdValidator.isValidRange(low, value)) return false
-        viewModelScope.launch {
-            preferencesManager.saveHighThreshold(value)
-        }
-        return true
-    }
-
-    /**
-     * 保存低心率阈值
-     */
-    fun saveLowThreshold(value: Int): Boolean {
-        val high = highThreshold.value
-        if (!ThresholdValidator.isValidRange(value, high)) return false
-        viewModelScope.launch {
-            preferencesManager.saveLowThreshold(value)
-        }
-        return true
-    }
-
-    fun saveThresholds(low: Int, high: Int): Boolean {
-        if (!ThresholdValidator.isValidRange(low, high)) return false
-        viewModelScope.launch {
-            preferencesManager.saveLowThreshold(low)
-            preferencesManager.saveHighThreshold(high)
-        }
-        return true
     }
 
     /**
