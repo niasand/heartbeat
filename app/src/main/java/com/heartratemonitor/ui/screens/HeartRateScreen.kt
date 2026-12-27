@@ -12,7 +12,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,6 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import android.widget.Toast
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import com.heartratemonitor.ui.components.MiniHeartRateChart
 import com.heartratemonitor.R
 import com.heartratemonitor.ui.theme.AppColors
@@ -214,7 +218,12 @@ fun HeartRateScreen(viewModel: HeartRateViewModel = viewModel()) {
                         },
                         onInputMinutesChange = { timerInputMinutes = it },
                         onInputSecondsChange = { timerInputSeconds = it },
-                        onTagInputChange = { timerTagInput = it }
+                        onTagInputChange = { timerTagInput = it },
+                        onStop = { viewModel.stopTimerService() },
+                        onAddCustomTag = { tag ->
+                            timerTagInput = tag
+                            viewModel.addRecentTimerTag(tag)
+                        }
                     ),
                     siliconFlowApiKey ?: ""
                 )
@@ -315,7 +324,9 @@ data class TimerState(
     val onIsRunningChange: (Boolean) -> Unit,
     val onInputMinutesChange: (String) -> Unit,
     val onInputSecondsChange: (String) -> Unit,
-    val onTagInputChange: (String) -> Unit
+    val onTagInputChange: (String) -> Unit,
+    val onStop: () -> Unit = {},
+    val onAddCustomTag: (String) -> Unit = {}
 )
 
 @Composable
@@ -331,19 +342,20 @@ private fun HeartRateLiveCard(
     val recentHeartRates by viewModel.recentHeartRates.collectAsState()
     val highThreshold by viewModel.highThreshold.collectAsState()
     val lowThreshold by viewModel.lowThreshold.collectAsState()
+    val maxHeartRate by viewModel.maxHeartRate.collectAsState()
+    val batteryLevel by viewModel.batteryLevel.collectAsState()
+    val hrv by viewModel.hrvRmssdMs.collectAsState()
+    val contactWarning by viewModel.sensorContactWarning.collectAsState()
+    val zone = currentHeartRate?.let { com.heartratemonitor.util.HeartRateZones.zoneFor(it, maxHeartRate) } ?: 0
+    val zoneProgress = currentHeartRate?.let { com.heartratemonitor.util.HeartRateZones.zoneProgress(it, maxHeartRate) } ?: 0f
 
     Card(
         modifier = Modifier
-            .size(190.dp)
-            .then(
-                if (canOpenDeviceScan) Modifier.clickable(onClick = onOpenDeviceScan) else Modifier
-            ),
+            .fillMaxWidth()
+            .heightIn(min = 280.dp)
+            .clickable(onClick = onOpenDeviceScan),
         shape = RoundedCornerShape(24.dp),
-        border = if (canOpenDeviceScan) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        } else {
-            null
-        },
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer
         )
@@ -379,6 +391,29 @@ private fun HeartRateLiveCard(
             )
             HeartRateMiniChart(samples = recentHeartRates)
             Spacer(modifier = Modifier.height(8.dp))
+            if (currentHeartRate != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = if (zone == 0) "恢复区" else "Zone $zone · ${com.heartratemonitor.util.HeartRateZones.zoneLabel(zone)}",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { zoneProgress },
+                    modifier = Modifier
+                        .fillMaxWidth(0.7f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = when (connectionState) {
                     is ConnectionState.CONNECTED -> stringResource(R.string.connected)
@@ -397,6 +432,25 @@ private fun HeartRateLiveCard(
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                batteryLevel?.let {
+                    Text("电量 $it%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f))
+                }
+                hrv?.let {
+                    Text("HRV ${it.toInt()} ms", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f))
+                }
+            }
+            if (contactWarning) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(shape = RoundedCornerShape(10.dp), color = AppColors.Warning.copy(alpha = 0.18f)) {
+                    Text(
+                        text = "心率带未贴合",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        fontSize = 12.sp,
+                        color = AppColors.Warning
+                    )
+                }
+            }
             if (scanHint != null) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -437,7 +491,7 @@ private fun HeartRateMiniChart(samples: List<Int>) {
         samples = samples,
         modifier = Modifier
             .fillMaxWidth(0.75f)
-            .height(28.dp)
+            .height(42.dp)
     )
 }
 
@@ -461,6 +515,10 @@ fun RealTimeHeartRateScreen(
     val hasAutoConnectAttempted by viewModel.hasAutoConnectAttempted.collectAsState()
     val hasAutoConnectedDevice by viewModel.hasAutoConnectedDevice.collectAsState()
     val activeAlarmRecord by viewModel.activeAlarmRecord.collectAsState()
+    val connectedDeviceName by viewModel.connectedDeviceName.collectAsState()
+    val pairedDevices by viewModel.pairedDevices.collectAsState()
+    var showPermissionRationale by remember { mutableStateOf(false) }
+    var permissionRequestedOnce by remember { mutableStateOf(false) }
 
     // 权限状态（Android 13+ 需要 POST_NOTIFICATIONS 才能显示前台服务通知）
     val permissionsState = rememberMultiplePermissionsState(
@@ -487,8 +545,14 @@ fun RealTimeHeartRateScreen(
     // 只保留连接成功和连接失败的 Toast
     LaunchedEffect(connectionState) {
         when {
-            connectionState is ConnectionState.CONNECTED && previousState !is ConnectionState.CONNECTED ->
-                Toast.makeText(context, "已连接高驰心率带", Toast.LENGTH_SHORT).show()
+            connectionState is ConnectionState.CONNECTED && previousState !is ConnectionState.CONNECTED -> {
+                val name = connectedDeviceName?.takeIf { it.isNotBlank() }
+                Toast.makeText(
+                    context,
+                    if (name != null) "已连接$name" else "已连接心率设备",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
             connectionState is ConnectionState.ERROR && previousState !is ConnectionState.ERROR ->
                 Toast.makeText(context, "连接失败: ${(connectionState as ConnectionState.ERROR).message}", Toast.LENGTH_LONG).show()
         }
@@ -499,7 +563,14 @@ fun RealTimeHeartRateScreen(
     // 优先检查是否已连接，如果已连接则直接显示数据
     LaunchedEffect(Unit) {
         if (!permissionsState.allPermissionsGranted) {
+            permissionRequestedOnce = true
             permissionsState.launchMultiplePermissionRequest()
+        }
+    }
+
+    LaunchedEffect(permissionsState.shouldShowRationale, permissionRequestedOnce) {
+        if (permissionRequestedOnce && permissionsState.shouldShowRationale) {
+            showPermissionRationale = true
         }
     }
 
@@ -562,25 +633,24 @@ fun RealTimeHeartRateScreen(
 
     var showDeviceList by remember { mutableStateOf(false) }
     var pendingDeviceScanAfterPermission by remember { mutableStateOf(false) }
-    val canOpenDeviceScan = connectionState !is ConnectionState.CONNECTED &&
-        connectionState !is ConnectionState.CONNECTING
+    val canOpenDeviceScan = true
 
     fun openDeviceScan() {
-        if (!canOpenDeviceScan) return
         if (permissionsState.allPermissionsGranted) {
             showDeviceList = true
         } else {
             pendingDeviceScanAfterPermission = true
+            permissionRequestedOnce = true
             permissionsState.launchMultiplePermissionRequest()
         }
     }
 
-    LaunchedEffect(permissionsState.allPermissionsGranted, pendingDeviceScanAfterPermission, canOpenDeviceScan) {
-        if (!canOpenDeviceScan) {
-            pendingDeviceScanAfterPermission = false
-        } else if (pendingDeviceScanAfterPermission && permissionsState.allPermissionsGranted) {
+    LaunchedEffect(permissionsState.allPermissionsGranted, pendingDeviceScanAfterPermission) {
+        if (pendingDeviceScanAfterPermission && permissionsState.allPermissionsGranted) {
             pendingDeviceScanAfterPermission = false
             showDeviceList = true
+        } else if (pendingDeviceScanAfterPermission && !permissionsState.allPermissionsGranted) {
+            showPermissionRationale = true
         }
     }
 
@@ -593,10 +663,11 @@ fun RealTimeHeartRateScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         val scanHint = when {
-            connectionState is ConnectionState.CONNECTED -> null
+            connectionState is ConnectionState.CONNECTED -> "点击可断开或切换设备"
             connectionState is ConnectionState.CONNECTING -> null
             !permissionsState.allPermissionsGranted -> "点击授权并扫描"
             scanState is BleScanner.ScanState.SCANNING -> "正在扫描设备..."
+            scanState is BleScanner.ScanState.ERROR -> (scanState as BleScanner.ScanState.ERROR).message
             else -> "点击扫描设备"
         }
 
@@ -630,8 +701,16 @@ fun RealTimeHeartRateScreen(
         DeviceListDialog(
             devices = scannedDevices.toList(),
             isScanning = scanState is BleScanner.ScanState.SCANNING,
+            scanError = (scanState as? BleScanner.ScanState.ERROR)?.message,
+            pairedDevices = pairedDevices,
+            connectedAddress = lastDeviceAddress.takeIf { connectionState is ConnectionState.CONNECTED },
+            batteryLevel = viewModel.batteryLevel.collectAsState().value,
             onStartScan = { viewModel.startScan() },
             onStopScan = { viewModel.stopScan() },
+            onDisconnect = {
+                viewModel.disconnect()
+                showDeviceList = false
+            },
             onDismiss = {
                 viewModel.stopScan()
                 showDeviceList = false
@@ -639,8 +718,31 @@ fun RealTimeHeartRateScreen(
             onDeviceSelected = { address ->
                 viewModel.stopScan()
                 showDeviceList = false
+                if (connectionState is ConnectionState.CONNECTED) {
+                    viewModel.disconnect()
+                }
                 viewModel.connectToDevice(address)
                 onConnectAttemptIdChange(connectAttemptId + 1)
+            }
+        )
+    }
+
+    if (showPermissionRationale && !permissionsState.allPermissionsGranted) {
+        AlertDialog(
+            onDismissRequest = { showPermissionRationale = false },
+            title = { Text("需要蓝牙和通知权限") },
+            text = { Text("连接心率带、后台监测和倒计时提醒需要蓝牙与通知权限。请在系统设置中开启后返回应用。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showPermissionRationale = false
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", context.packageName, null)
+                    }
+                    context.startActivity(intent)
+                }) { Text("打开设置") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermissionRationale = false }) { Text("取消") }
             }
         )
     }
@@ -803,6 +905,18 @@ fun CountdownTimerCard(
                 }
             }
 
+            val timerActive = state.isRunning || (state.remainingSeconds < state.totalSeconds && state.remainingSeconds > 0)
+            if (timerActive) {
+                OutlinedButton(
+                    onClick = { state.onStop() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("停止 / 重置")
+                }
+            }
+
             // 分/秒双输入框：保留默认 40 秒意图（方便平板支撑分组等非整分钟场景）
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -861,25 +975,41 @@ fun CountdownTimerCard(
     ) {
         OutlinedTextField(
             value = state.tagInput,
-            onValueChange = {},
-            readOnly = true,
+            onValueChange = { text ->
+                state.onTagInputChange(text)
+            },
+            readOnly = false,
             modifier = Modifier
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = !state.isRunning)
+                .menuAnchor(MenuAnchorType.PrimaryEditable, enabled = !state.isRunning)
                 .fillMaxWidth(),
             singleLine = true,
+            label = { Text("计时标签") },
+            placeholder = { Text("输入或选择标签") },
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, textAlign = TextAlign.Center),
             enabled = !state.isRunning,
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = tagExpanded) }
         )
         ExposedDropdownMenu(
             expanded = tagExpanded && !state.isRunning,
-            onDismissRequest = { tagExpanded = false }
+            onDismissRequest = {
+                tagExpanded = false
+                if (state.tagInput.isNotBlank()) state.onAddCustomTag(state.tagInput)
+            }
         ) {
             tagOptions.forEach { option ->
                 DropdownMenuItem(
                     text = { Text(option, fontSize = 14.sp) },
                     onClick = {
                         state.onTagInputChange(option)
+                        tagExpanded = false
+                    }
+                )
+            }
+            if (state.tagInput.isNotBlank() && tagOptions.none { it == state.tagInput }) {
+                DropdownMenuItem(
+                    text = { Text("添加「${state.tagInput}」", fontSize = 14.sp) },
+                    onClick = {
+                        state.onAddCustomTag(state.tagInput)
                         tagExpanded = false
                     }
                 )
@@ -898,7 +1028,7 @@ fun CountdownTimerCard(
             enabled = !state.isRunning
         ) {
             Icon(
-                imageVector = Icons.Default.Mic,
+                imageVector = Icons.Default.Edit,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp)
             )

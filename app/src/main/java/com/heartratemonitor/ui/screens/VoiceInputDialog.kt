@@ -98,7 +98,7 @@ fun VoiceInputDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "输入你要做的事和时间，例如：\n煎牛排 7分钟\n冥想 5分钟",
+                    text = "用文字描述要做的事和时间，例如：\n煎牛排 7分钟\n冥想 5分钟",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -113,7 +113,7 @@ fun VoiceInputDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focusRequester),
-                    placeholder = { Text("煎牛排 7分钟") },
+                    placeholder = { Text("例如：平板支撑 40秒") },
                     singleLine = true,
                     enabled = phase != DialogPhase.PARSING,
                     shape = RoundedCornerShape(12.dp)

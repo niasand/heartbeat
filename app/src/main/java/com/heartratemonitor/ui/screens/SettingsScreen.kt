@@ -76,7 +76,8 @@ class SettingsActivity : ComponentActivity() {
         }
         setContent {
             val themeColor by viewModel.themeColor.collectAsState()
-            com.heartratemonitor.ui.theme.HeartRateMonitorTheme(themeColor = themeColor) {
+            val themeMode by viewModel.themeMode.collectAsState()
+            com.heartratemonitor.ui.theme.HeartRateMonitorTheme(themeColor = themeColor, themeMode = themeMode) {
                 SettingsScreen(finishCallback, viewModel)
             }
         }
@@ -93,8 +94,23 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
     val siliconFlowApiKey by viewModel.siliconFlowApiKey.collectAsState()
     val syncToken by viewModel.syncToken.collectAsState()
     val heartbeatSoundEnabled by viewModel.heartbeatSoundEnabled.collectAsState()
+    val themeMode by viewModel.themeMode.collectAsState()
+    val maxHeartRate by viewModel.maxHeartRate.collectAsState()
+    val userAge by viewModel.userAge.collectAsState()
+    val disconnectAlertEnabled by viewModel.disconnectAlertEnabled.collectAsState()
+    val disconnectAlertSound by viewModel.disconnectAlertSound.collectAsState()
+    val keepScreenOn by viewModel.keepScreenOn.collectAsState()
+    val highAlertEnabled by viewModel.highAlertEnabled.collectAsState()
+    val lowAlertEnabled by viewModel.lowAlertEnabled.collectAsState()
+    val autoCloudSync by viewModel.autoCloudSync.collectAsState()
+    val recentAlerts by viewModel.recentAlerts.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
     val lastSyncTime by viewModel.lastSyncTime.collectAsState()
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+    var maxHrInput by remember { mutableStateOf(maxHeartRate.toString()) }
+    var ageInput by remember { mutableStateOf(userAge?.toString().orEmpty()) }
+    LaunchedEffect(maxHeartRate) { maxHrInput = maxHeartRate.toString() }
+    LaunchedEffect(userAge) { ageInput = userAge?.toString().orEmpty() }
     val focusManager = LocalFocusManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -185,6 +201,77 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                             }
                         }
                     )
+                }
+            }
+
+            SettingsCard(title = "主题模式") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.heartratemonitor.ui.theme.ThemeMode.entries.forEach { mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.saveThemeMode(mode) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = themeMode == mode,
+                                onClick = { viewModel.saveThemeMode(mode) }
+                            )
+                            Text(mode.label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+
+            SettingsCard(title = "最大心率与分区") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "用于 Zone 1–5 计算。可直接填写最大心率，或用年龄估算（220 − 年龄）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = maxHrInput,
+                        onValueChange = { if (it.all(Char::isDigit) || it.isEmpty()) maxHrInput = it },
+                        label = { Text("最大心率") },
+                        suffix = { Text("BPM") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                    OutlinedTextField(
+                        value = ageInput,
+                        onValueChange = { if (it.all(Char::isDigit) || it.isEmpty()) ageInput = it },
+                        label = { Text("年龄（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                    Button(
+                        onClick = {
+                            val age = ageInput.toIntOrNull()
+                            if (age != null) {
+                                viewModel.saveUserAge(age)
+                            } else {
+                                val maxHr = maxHrInput.toIntOrNull()
+                                if (maxHr == null || !viewModel.saveMaxHeartRate(maxHr)) {
+                                    Toast.makeText(context, "最大心率需在 100–230", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("保存最大心率") }
+                }
+            }
+
+            SettingsCard(title = "提醒与屏幕") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingSwitchRow("高心率提醒", highAlertEnabled) { viewModel.saveHighAlertEnabled(it) }
+                    SettingSwitchRow("低心率提醒", lowAlertEnabled) { viewModel.saveLowAlertEnabled(it) }
+                    SettingSwitchRow("断开 / 无数据提醒", disconnectAlertEnabled) { viewModel.saveDisconnectAlertEnabled(it) }
+                    SettingSwitchRow("断开提醒播放声音", disconnectAlertSound) { viewModel.saveDisconnectAlertSound(it) }
+                    SettingSwitchRow("监测或倒计时期间保持屏幕常亮", keepScreenOn) { viewModel.saveKeepScreenOn(it) }
                 }
             }
 
@@ -312,6 +399,12 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                     ) {
                         Text("保存同步 Token")
                     }
+                    SettingSwitchRow("自动云同步", autoCloudSync) { viewModel.saveAutoCloudSync(it) }
+                    Text(
+                        text = "开启后会在联网时定期同步，并在训练结束或应用进入后台时尝试同步。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -323,8 +416,40 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                 hasLocalBackup = viewModel.hasLocalBackup,
                 localBackupTime = viewModel.localBackupTime,
                 onSync = { viewModel.syncToCloud() },
-                onRestore = { viewModel.restoreFromBackup() }
+                onRestore = { showRestoreConfirm = true }
             )
+
+            if (showRestoreConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showRestoreConfirm = false },
+                    title = { Text("确认恢复数据") },
+                    text = { Text("恢复会把本地备份或云端数据合并进当前记录，是否继续？") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showRestoreConfirm = false
+                            viewModel.restoreFromBackup()
+                        }) { Text("恢复") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showRestoreConfirm = false }) { Text("取消") }
+                    }
+                )
+            }
+
+            SettingsCard(title = "最近提醒") {
+                if (recentAlerts.isEmpty()) {
+                    Text("暂无提醒记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        recentAlerts.forEach { alert ->
+                            Text(
+                                text = "${SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(alert.timestamp))}  ${alert.message}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
 
             // 提示信息
             Card(
@@ -352,6 +477,18 @@ fun SettingsScreen(finishCallback: () -> Unit, viewModel: SettingsViewModel) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

@@ -7,8 +7,21 @@ import com.heartratemonitor.data.pref.PreferencesManager
 import com.heartratemonitor.data.repository.HeartRateRepository
 import com.heartratemonitor.data.repository.TimerSessionRepository
 import com.heartratemonitor.data.repository.AlarmRecordRepository
+import com.heartratemonitor.data.dao.AlertEventDao
 import com.heartratemonitor.data.entity.AlarmRecordEntity
+import com.heartratemonitor.data.entity.AlertEventEntity
 import com.heartratemonitor.data.entity.TimerSessionEntity
+import com.heartratemonitor.data.pref.PairedDevice
+import com.heartratemonitor.ui.theme.ThemeMode
+import com.heartratemonitor.util.CsvExporter
+import com.heartratemonitor.util.HeartRateZones
+import com.heartratemonitor.util.HrvCalculator
+import com.heartratemonitor.util.MinuteAggregator
+import com.heartratemonitor.util.MinuteHeartRateBucket
+import com.heartratemonitor.util.WaveformPoint
+import androidx.core.content.FileProvider
+import java.io.File
+import java.util.Calendar
 import com.heartratemonitor.data.sync.SyncRepository
 import com.heartratemonitor.data.sync.SyncResult
 import com.heartratemonitor.data.dao.DateCountPair
@@ -30,6 +43,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -59,6 +74,7 @@ class HeartRateViewModel @Inject constructor(
     private val bleScanner: BleScanner,
     private val bleConnectionManager: BleConnectionManager,
     private val syncRepository: SyncRepository,
+    private val alertEventDao: AlertEventDao,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -69,6 +85,55 @@ class HeartRateViewModel @Inject constructor(
     private val recentHeartRateWindowSize = 30
     private val _recentHeartRates = MutableStateFlow<List<Int>>(emptyList())
     val recentHeartRates: StateFlow<List<Int>> = _recentHeartRates
+
+    private val _sensorContactWarning = MutableStateFlow(false)
+    val sensorContactWarning: StateFlow<Boolean> = _sensorContactWarning
+
+    private val _hrvRmssdMs = MutableStateFlow<Double?>(null)
+    val hrvRmssdMs: StateFlow<Double?> = _hrvRmssdMs
+    private var rrWindow: List<Int> = emptyList()
+
+    val connectedDeviceName: StateFlow<String?> = bleConnectionManager.connectedDeviceName
+    val batteryLevel: StateFlow<Int?> = bleConnectionManager.batteryLevel
+
+    val themeMode: StateFlow<ThemeMode> = preferencesManager.themeModeFlow
+        .map { ThemeMode.fromStorage(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
+
+    val maxHeartRate: StateFlow<Int> = preferencesManager.maxHeartRateFlow.stateIn(
+        viewModelScope, SharingStarted.Eagerly, PreferencesManager.DEFAULT_MAX_HEART_RATE
+    )
+
+    val keepScreenOn: StateFlow<Boolean> = preferencesManager.keepScreenOnFlow.stateIn(
+        viewModelScope, SharingStarted.Eagerly, PreferencesManager.DEFAULT_KEEP_SCREEN_ON
+    )
+
+    val pairedDevices: StateFlow<List<PairedDevice>> = preferencesManager.pairedDevicesFlow.stateIn(
+        viewModelScope, SharingStarted.Eagerly, emptyList()
+    )
+
+    val lastDeviceName: StateFlow<String?> = preferencesManager.lastDeviceNameFlow.stateIn(
+        viewModelScope, SharingStarted.Eagerly, null
+    )
+
+    val recentAlerts: StateFlow<List<AlertEventEntity>> = alertEventDao.getRecent(20).stateIn(
+        viewModelScope, SharingStarted.Eagerly, emptyList()
+    )
+
+    private val _selectedHistoryDayStart = MutableStateFlow(startOfDay(System.currentTimeMillis()))
+    val selectedHistoryDayStart: StateFlow<Long> = _selectedHistoryDayStart
+
+    private val _dayHeartRates = MutableStateFlow<List<HeartRateEntity>>(emptyList())
+    val dayHeartRates: StateFlow<List<HeartRateEntity>> = _dayHeartRates
+
+    private val _minuteHistory = MutableStateFlow<List<MinuteHeartRateBucket>>(emptyList())
+    val minuteHistory: StateFlow<List<MinuteHeartRateBucket>> = _minuteHistory
+
+    private val _dayZoneBreakdown = MutableStateFlow(HeartRateZones.breakdown(emptyList(), PreferencesManager.DEFAULT_MAX_HEART_RATE))
+    val dayZoneBreakdown: StateFlow<List<HeartRateZones.ZoneBreakdown>> = _dayZoneBreakdown
+
+    private val _exportMessage = MutableStateFlow<String?>(null)
+    val exportMessage: StateFlow<String?> = _exportMessage
 
     // 跟踪是否已尝试自动连接（跨 Activity 切换不丢失）
     private val _hasAutoConnectAttempted = MutableStateFlow(false)
@@ -311,10 +376,55 @@ class HeartRateViewModel @Inject constructor(
         // Listen to heart rate data from BleConnectionManager
         viewModelScope.launch {
             bleConnectionManager.heartRateFlow.collect { heartRateData ->
-                heartRateData?.let {
-                    updateCurrentHeartRate(it.value)
+                if (heartRateData == null) {
+                    clearLiveHeartRate()
+                    return@collect
+                }
+                updateCurrentHeartRate(heartRateData.value)
+                _sensorContactWarning.value =
+                    heartRateData.sensorContactSupported && !heartRateData.sensorContactDetected
+                if (heartRateData.rrIntervalsMs.isNotEmpty()) {
+                    rrWindow = HrvCalculator.appendWindow(rrWindow, heartRateData.rrIntervalsMs)
+                    _hrvRmssdMs.value = HrvCalculator.rmssdMs(rrWindow)
                 }
             }
+        }
+
+        viewModelScope.launch {
+            bleConnectionManager.connectionState.collect { state ->
+                if (state is ConnectionState.DISCONNECTED || state is ConnectionState.ERROR) {
+                    clearLiveHeartRate()
+                }
+                if (state is ConnectionState.CONNECTED) {
+                    val address = bleConnectionManager.connectedDeviceAddress.value
+                        ?: lastDeviceAddress.value
+                    val name = bleConnectionManager.connectedDeviceName.value ?: "心率设备"
+                    if (!address.isNullOrBlank()) {
+                        preferencesManager.rememberPairedDevice(
+                            name = name,
+                            address = address,
+                            batteryPercent = bleConnectionManager.batteryLevel.value
+                        )
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            bleConnectionManager.batteryLevel.collect { battery ->
+                val address = bleConnectionManager.connectedDeviceAddress.value ?: return@collect
+                val name = bleConnectionManager.connectedDeviceName.value ?: "心率设备"
+                if (battery != null) {
+                    preferencesManager.rememberPairedDevice(name, address, batteryPercent = battery)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            combine(_selectedHistoryDayStart, maxHeartRate) { dayStart, maxHr -> dayStart to maxHr }
+                .collectLatest { (dayStart, maxHr) ->
+                    loadHistoryDay(dayStart, maxHr)
+                }
         }
 
         // 同步声音开关状态到 BleConnectionManager
@@ -382,12 +492,16 @@ class HeartRateViewModel @Inject constructor(
         bleScanner.stopScan()
     }
 
-    fun connectToDevice(address: String) {
+    fun connectToDevice(address: String, name: String? = null) {
         viewModelScope.launch {
             bleScanner.stopScan()
 
-            // 保存设备地址
             preferencesManager.saveLastDeviceAddress(address)
+            val resolvedName = name
+                ?: scannedDevices.value.firstOrNull { it.address == address }?.name
+                ?: pairedDevices.value.firstOrNull { it.address == address }?.name
+                ?: "心率设备"
+            preferencesManager.rememberPairedDevice(resolvedName, address)
 
             bleConnectionManager.connectToDevice(address)
         }
@@ -411,9 +525,18 @@ class HeartRateViewModel @Inject constructor(
 
     fun disconnect() {
         bleConnectionManager.disconnect()
+        clearLiveHeartRate()
         // 手动断开后重置自动连接标记，下次启动时可以重新尝试
         _hasAutoConnectAttempted.value = false
         _hasAutoConnectedDevice.value = false
+    }
+
+    private fun clearLiveHeartRate() {
+        _currentHeartRate.value = null
+        _recentHeartRates.value = emptyList()
+        _sensorContactWarning.value = false
+        _hrvRmssdMs.value = null
+        rrWindow = emptyList()
     }
     
     fun setAutoReconnectEnabled(enabled: Boolean) {
@@ -761,6 +884,81 @@ class HeartRateViewModel @Inject constructor(
         startTimerServiceIntent(intent)
     }
 
+    fun selectHistoryDay(dayStartMillis: Long) {
+        _selectedHistoryDayStart.value = startOfDay(dayStartMillis)
+    }
+
+    fun shiftHistoryDay(deltaDays: Int) {
+        val next = _selectedHistoryDayStart.value + deltaDays * 24L * 60 * 60 * 1000
+        val minDay = startOfDay(System.currentTimeMillis() - 29L * 24 * 60 * 60 * 1000)
+        val maxDay = startOfDay(System.currentTimeMillis())
+        _selectedHistoryDayStart.value = next.coerceIn(minDay, maxDay)
+    }
+
+    fun dayWaveformPoints(): List<WaveformPoint> {
+        return _dayHeartRates.value
+            .sortedBy { it.timestamp }
+            .map { WaveformPoint(it.timestamp, it.heartRate.coerceIn(40, 220)) }
+    }
+
+    suspend fun loadSessionHeartRates(session: TimerSessionEntity): List<HeartRateEntity> {
+        val end = session.endTimeMillis ?: session.timestamp
+        val start = session.startTimeMillis ?: (end - session.durationSeconds * 1000L)
+        return heartRateRepository.getHeartRatesBetweenSync(start, end)
+    }
+
+    fun exportCsv(scopeAll: Boolean) {
+        viewModelScope.launch {
+            try {
+                val exportDir = File(context.cacheDir, "exports").also { it.mkdirs() }
+                val dayStart = _selectedHistoryDayStart.value
+                val dayEnd = dayStart + 24L * 60 * 60 * 1000 - 1
+                val heartRates = if (scopeAll) {
+                    heartRateRepository.getHeartRatesBetweenSync(0L, System.currentTimeMillis())
+                } else {
+                    heartRateRepository.getHeartRatesBetweenSync(dayStart, dayEnd)
+                }
+                val sessionSnapshot = timerSessionRepository.getAllSessions().first()
+                val hrFile = File(exportDir, if (scopeAll) "heart_rates_all.csv" else "heart_rates_day.csv")
+                val timerFile = File(exportDir, "timer_sessions.csv")
+                hrFile.writeText(CsvExporter.heartRatesCsv(heartRates))
+                timerFile.writeText(CsvExporter.timerSessionsCsv(sessionSnapshot))
+                val uris = arrayListOf(
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", hrFile),
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", timerFile)
+                )
+                val share = android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "text/csv"
+                    putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(android.content.Intent.createChooser(share, "导出 CSV").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                _exportMessage.value = "已生成 CSV，可分享保存"
+            } catch (e: Exception) {
+                _exportMessage.value = "导出失败: ${e.message}"
+            }
+        }
+    }
+
+    private suspend fun loadHistoryDay(dayStart: Long, maxHr: Int) {
+        val dayEnd = dayStart + 24L * 60 * 60 * 1000 - 1
+        val samples = heartRateRepository.getHeartRatesBetweenSync(dayStart, dayEnd)
+        _dayHeartRates.value = samples.sortedByDescending { it.timestamp }
+        _minuteHistory.value = MinuteAggregator.aggregate(samples)
+        _dayZoneBreakdown.value = HeartRateZones.breakdown(samples.map { it.heartRate }, maxHr)
+        if (samples.isEmpty()) {
+            _heartRateStats.value = null
+        } else {
+            _heartRateStats.value = HeartRateStats(
+                avg = samples.map { it.heartRate }.average(),
+                max = samples.maxOf { it.heartRate },
+                min = samples.minOf { it.heartRate },
+                count = samples.size
+            )
+        }
+    }
+
     fun stopTimerService() {
         val intent = Intent(context, TimerCountdownService::class.java).apply {
             action = TimerCountdownService.ACTION_STOP
@@ -778,5 +976,17 @@ class HeartRateViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+    }
+
+    companion object {
+        fun startOfDay(timeMillis: Long): Long {
+            return Calendar.getInstance().apply {
+                timeInMillis = timeMillis
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
     }
 }

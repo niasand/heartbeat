@@ -2,6 +2,7 @@ package com.heartratemonitor.di
 
 import android.content.Context
 import com.heartratemonitor.data.dao.AlarmRecordDao
+import com.heartratemonitor.data.dao.AlertEventDao
 import com.heartratemonitor.data.dao.HeartRateDao
 import com.heartratemonitor.data.dao.TimerSessionDao
 import com.heartratemonitor.data.database.HeartRateDatabase
@@ -59,5 +60,11 @@ object DatabaseModule {
     @Singleton
     fun provideAlarmRecordRepository(alarmRecordDao: AlarmRecordDao): AlarmRecordRepository {
         return AlarmRecordRepository(alarmRecordDao)
+    }
+
+    @Provides
+    @Singleton
+    fun provideAlertEventDao(database: HeartRateDatabase): AlertEventDao {
+        return database.alertEventDao()
     }
 }

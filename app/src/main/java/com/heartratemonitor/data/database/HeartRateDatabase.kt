@@ -8,9 +8,11 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.heartratemonitor.data.dao.AlarmRecordDao
+import com.heartratemonitor.data.dao.AlertEventDao
 import com.heartratemonitor.data.dao.HeartRateDao
 import com.heartratemonitor.data.dao.TimerSessionDao
 import com.heartratemonitor.data.entity.AlarmRecordEntity
+import com.heartratemonitor.data.entity.AlertEventEntity
 import com.heartratemonitor.data.entity.HeartRateEntity
 import com.heartratemonitor.data.entity.TimerSessionEntity
 
@@ -18,8 +20,13 @@ import com.heartratemonitor.data.entity.TimerSessionEntity
  * 心率数据库
  */
 @Database(
-    entities = [HeartRateEntity::class, TimerSessionEntity::class, AlarmRecordEntity::class],
-    version = 6,
+    entities = [
+        HeartRateEntity::class,
+        TimerSessionEntity::class,
+        AlarmRecordEntity::class,
+        AlertEventEntity::class
+    ],
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -28,6 +35,7 @@ abstract class HeartRateDatabase : RoomDatabase() {
     abstract fun heartRateDao(): HeartRateDao
     abstract fun timerSessionDao(): TimerSessionDao
     abstract fun alarmRecordDao(): AlarmRecordDao
+    abstract fun alertEventDao(): AlertEventDao
 
     companion object {
         @Volatile
@@ -79,6 +87,30 @@ abstract class HeartRateDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7_SQL = listOf(
+            "ALTER TABLE timer_sessions ADD COLUMN start_time_millis INTEGER DEFAULT NULL",
+            "ALTER TABLE timer_sessions ADD COLUMN end_time_millis INTEGER DEFAULT NULL",
+            "ALTER TABLE timer_sessions ADD COLUMN avg_heart_rate INTEGER DEFAULT NULL",
+            "ALTER TABLE timer_sessions ADD COLUMN max_heart_rate INTEGER DEFAULT NULL",
+            "ALTER TABLE timer_sessions ADD COLUMN min_heart_rate INTEGER DEFAULT NULL",
+            """
+            CREATE TABLE IF NOT EXISTS `alert_events` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `timestamp` INTEGER NOT NULL,
+                `type` TEXT NOT NULL,
+                `heart_rate` INTEGER,
+                `message` TEXT NOT NULL
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS `index_alert_events_timestamp` ON `alert_events` (`timestamp`)"
+        )
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_6_7_SQL.forEach { sql -> db.execSQL(sql) }
+            }
+        }
+
         val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -126,7 +158,8 @@ abstract class HeartRateDatabase : RoomDatabase() {
                         MIGRATION_2_3,
                         MIGRATION_3_4,
                         MIGRATION_4_5,
-                        MIGRATION_5_6
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
                     )
                     .build()
                 INSTANCE = instance

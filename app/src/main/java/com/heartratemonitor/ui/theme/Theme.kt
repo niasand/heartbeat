@@ -1,7 +1,6 @@
 package com.heartratemonitor.ui.theme
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 
 object AppColors {
     // 默认主题色

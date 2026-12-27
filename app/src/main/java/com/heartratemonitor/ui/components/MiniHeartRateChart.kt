@@ -24,10 +24,8 @@ fun MiniHeartRateChart(
     Canvas(modifier = modifier) {
         if (samples.size < 2) return@Canvas
 
-        val minVal = samples.min().toFloat()
-        val maxVal = samples.max().toFloat()
-        // 极差为 0（全部相同）时给固定中位，避免除零
-        val range = (maxVal - minVal).coerceAtLeast(1f)
+        val (axisMin, axisMax) = com.heartratemonitor.util.WaveformMath.clampedMiniChartRange(samples)
+        val range = (axisMax - axisMin).coerceAtLeast(40f)
         val pad = strokeWidth
 
         val stepX = (size.width - 2 * pad) / (samples.size - 1)
@@ -35,8 +33,9 @@ fun MiniHeartRateChart(
         val path = Path()
         samples.forEachIndexed { i, v ->
             val x = pad + i * stepX
+            val clamped = v.toFloat().coerceIn(axisMin, axisMax)
             // 心率高 → y 小（屏幕顶部），故取反
-            val y = pad + (1 - (v.toFloat() - minVal) / range) * (size.height - 2 * pad)
+            val y = pad + (1 - (clamped - axisMin) / range) * (size.height - 2 * pad)
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
 

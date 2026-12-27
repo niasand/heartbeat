@@ -11,11 +11,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.heartratemonitor.ui.components.HeartRateWaveView
+import com.heartratemonitor.util.HeartRateZones
+import com.heartratemonitor.util.WaveformPoint
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
@@ -49,6 +53,10 @@ fun TimerHistoryScreen(viewModel: HeartRateViewModel) {
     val allSessionsInRange by viewModel.sessionsInTimeRange.collectAsState()
     val historyTab by viewModel.historyTab.collectAsState()
     val alarms by viewModel.alarmsInTimeRange.collectAsState()
+    val maxHeartRate by viewModel.maxHeartRate.collectAsState()
+    var pendingDeleteSession by remember { mutableStateOf<Long?>(null) }
+    var pendingDeleteAlarm by remember { mutableStateOf<Long?>(null) }
+    var selectedSession by remember { mutableStateOf<com.heartratemonitor.data.entity.TimerSessionEntity?>(null) }
 
     Column(
         modifier = Modifier.fillMaxSize()
@@ -98,13 +106,51 @@ fun TimerHistoryScreen(viewModel: HeartRateViewModel) {
                 allSessionsInRange = allSessionsInRange,
                 currentTagFilter = currentTagFilter,
                 onTagSelected = viewModel::setTimerFilterTag,
-                onDeleteSession = viewModel::deleteTimerSession
+                onDeleteSession = { pendingDeleteSession = it },
+                onOpenSession = { selectedSession = it }
             )
             HeartRateViewModel.HistoryTab.ALARM -> AlarmHistoryContent(
                 alarms = alarms,
-                onDeleteAlarm = viewModel::deleteAlarmRecord
+                onDeleteAlarm = { pendingDeleteAlarm = it }
             )
         }
+    }
+
+    pendingDeleteSession?.let { timestamp ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSession = null },
+            title = { Text("删除计时记录") },
+            text = { Text("将同时删除本地和云端的这条计时记录，是否继续？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteTimerSession(timestamp)
+                    pendingDeleteSession = null
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteSession = null }) { Text("取消") } }
+        )
+    }
+    pendingDeleteAlarm?.let { createdAt ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAlarm = null },
+            title = { Text("删除闹钟记录") },
+            text = { Text("将同时删除本地和云端的这条闹钟记录，是否继续？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteAlarmRecord(createdAt)
+                    pendingDeleteAlarm = null
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteAlarm = null }) { Text("取消") } }
+        )
+    }
+    selectedSession?.let { session ->
+        SessionDetailDialog(
+            session = session,
+            maxHeartRate = maxHeartRate,
+            viewModel = viewModel,
+            onDismiss = { selectedSession = null }
+        )
     }
 }
 
@@ -129,7 +175,8 @@ private fun TimerHistoryContent(
     allSessionsInRange: List<com.heartratemonitor.data.entity.TimerSessionEntity>,
     currentTagFilter: String?,
     onTagSelected: (String?) -> Unit,
-    onDeleteSession: (Long) -> Unit
+    onDeleteSession: (Long) -> Unit,
+    onOpenSession: (com.heartratemonitor.data.entity.TimerSessionEntity) -> Unit
 ) {
     // Bar chart — switch data source based on filter range
     val isMonthly = currentFilter >= 180
@@ -216,7 +263,7 @@ private fun TimerHistoryContent(
                         .fillMaxWidth()
                         .padding(vertical = 8.dp)
                         .combinedClickable(
-                            onClick = { },
+                            onClick = { onOpenSession(session) },
                             onLongClick = {
                                 onDeleteSession(session.timestamp)
                             }
@@ -245,17 +292,26 @@ private fun TimerHistoryContent(
                         }
                     }
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = durationStr,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = durationStr,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (session.avgHeartRate != null) {
+                                Text(
+                                    text = "均 ${session.avgHeartRate} · 高 ${session.maxHeartRate ?: "--"} · 低 ${session.minHeartRate ?: "--"}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -304,6 +360,8 @@ private fun AlarmHistoryContent(
         items(alarms) { alarm ->
             val createdStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
                 .format(Date(alarm.createdAt))
+            val targetStr = SimpleDateFormat("目标 MM-dd HH:mm", Locale.CHINA)
+                .format(Date(alarm.targetTimeMillis))
 
             Row(
                 modifier = Modifier
@@ -315,12 +373,19 @@ private fun AlarmHistoryContent(
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = createdStr,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1.4f)
-                )
+                Column(modifier = Modifier.weight(1.4f)) {
+                    Text(
+                        text = targetStr,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "创建 $createdStr",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Box(modifier = Modifier.weight(1.6f), contentAlignment = Alignment.CenterStart) {
                     Text(
                         text = alarm.label,
@@ -480,4 +545,47 @@ private fun TimerBarChart(
             }
         }
     }
+}
+
+@Composable
+private fun SessionDetailDialog(
+    session: com.heartratemonitor.data.entity.TimerSessionEntity,
+    maxHeartRate: Int,
+    viewModel: HeartRateViewModel,
+    onDismiss: () -> Unit
+) {
+    var samples by remember(session.timestamp) { mutableStateOf<List<com.heartratemonitor.data.entity.HeartRateEntity>>(emptyList()) }
+    LaunchedEffect(session.timestamp) {
+        samples = viewModel.loadSessionHeartRates(session)
+    }
+    val zones = remember(samples, maxHeartRate) {
+        HeartRateZones.breakdown(samples.map { it.heartRate }, maxHeartRate)
+    }
+    val wave = remember(samples) {
+        samples.sortedBy { it.timestamp }.map { WaveformPoint(it.timestamp, it.heartRate) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(session.tag ?: "训练回顾") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("时长 ${session.durationSeconds} 秒")
+                Text("平均 ${session.avgHeartRate ?: "--"} · 最高 ${session.maxHeartRate ?: "--"} · 最低 ${session.minHeartRate ?: "--"} BPM")
+                if (wave.isNotEmpty()) {
+                    HeartRateWaveView(
+                        samples = wave,
+                        modifier = Modifier.fillMaxWidth().height(140.dp),
+                        showYAxis = true
+                    )
+                } else {
+                    Text("该时段没有心率数据", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                zones.forEach { zone ->
+                    Text("Z${zone.zone} ${zone.label}: ${zone.percent.toInt()}% · ${zone.durationSeconds}秒", fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    )
 }

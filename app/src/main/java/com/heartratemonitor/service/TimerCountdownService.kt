@@ -23,10 +23,12 @@ import androidx.core.app.NotificationCompat
 import com.heartratemonitor.R
 import com.heartratemonitor.data.pref.PreferencesManager
 import com.heartratemonitor.data.repository.AlarmRecordRepository
+import com.heartratemonitor.data.repository.HeartRateRepository
 import com.heartratemonitor.data.repository.TimerSessionRepository
 import com.heartratemonitor.ui.MainActivity
 import com.heartratemonitor.util.NotificationThrottle
 import com.heartratemonitor.util.TimerCompletionGuard
+import com.heartratemonitor.util.TimerHeartRateStats
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +100,9 @@ class TimerCountdownService : Service() {
     @Inject
     lateinit var alarmRecordRepository: AlarmRecordRepository
 
+    @Inject
+    lateinit var heartRateRepository: HeartRateRepository
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val binder = LocalBinder()
     private val completionGuard = TimerCompletionGuard()
@@ -111,6 +116,7 @@ class TimerCountdownService : Service() {
     @Volatile private var endTimeMs = 0L
     @Volatile private var tag: String? = null
     @Volatile private var alarmRecordId: Long? = null
+    @Volatile private var startedAtMillis = 0L
     private var alarmPendingIntent: PendingIntent? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaPlayer: MediaPlayer? = null
@@ -184,6 +190,7 @@ class TimerCountdownService : Service() {
         this.tag = timerTag
         this.alarmRecordId = recordId
         this.endTimeMs = System.currentTimeMillis() + totalSecs.toLong() * 1000L
+        this.startedAtMillis = System.currentTimeMillis()
 
         _serviceState.value = TimerServiceState.RUNNING(totalSeconds, remainingSeconds, endTimeMs, tag, alarmRecordId)
         persistState(running = true)
@@ -238,6 +245,10 @@ class TimerCountdownService : Service() {
 
     private fun stopCountdown() {
         val canceledAlarmRecordId = alarmRecordId
+        val elapsedSeconds = (totalSeconds - remainingSeconds).coerceAtLeast(0)
+        val start = startedAtMillis
+        val end = System.currentTimeMillis()
+        val sessionTag = tag
         countdownJob?.cancel()
         cancelExactAlarm()
         releaseWakeLock()
@@ -246,8 +257,13 @@ class TimerCountdownService : Service() {
             serviceScope.launch {
                 alarmRecordRepository.markCanceled(canceledAlarmRecordId)
             }
+        } else if (TimerHeartRateStats.isMeaningfulDuration(elapsedSeconds) && start > 0L) {
+            serviceScope.launch {
+                saveSessionWithHeartRate(elapsedSeconds, sessionTag, start, end)
+            }
         }
         alarmRecordId = null
+        startedAtMillis = 0L
         clearPersistedState()
         _serviceState.value = TimerServiceState.IDLE
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -267,10 +283,15 @@ class TimerCountdownService : Service() {
         vibrate()
         playCompletionSound()
 
+        val start = startedAtMillis.takeIf { it > 0L } ?: (System.currentTimeMillis() - totalSeconds * 1000L)
+        val end = System.currentTimeMillis()
         serviceScope.launch {
-            timerSessionRepository.saveSession(totalSeconds, tag)
+            saveSessionWithHeartRate(totalSeconds, tag, start, end)
             completedAlarmRecordId?.let {
                 alarmRecordRepository.markFired(it)
+            }
+            if (preferencesManager.cachedAutoCloudSync) {
+                AutoSyncWorker.enqueueOnce(this@TimerCountdownService)
             }
         }
 
@@ -479,7 +500,8 @@ class TimerCountdownService : Service() {
             contentText = "剩余 ${formatTime(remainingSeconds)}",
             ongoing = true,
             actions = listOf(
-                NotificationAction(android.R.drawable.ic_media_pause, "暂停", ACTION_PAUSE)
+                NotificationAction(android.R.drawable.ic_media_pause, "暂停", ACTION_PAUSE),
+                NotificationAction(android.R.drawable.ic_menu_close_clear_cancel, "取消", ACTION_STOP)
             )
         )
     }
@@ -605,6 +627,7 @@ class TimerCountdownService : Service() {
             .putLong("end", endTimeMs)
             .putString("tag", tag)
             .putLong("alarmId", alarmRecordId ?: -1L)
+            .putLong("startedAt", startedAtMillis)
             .apply()
     }
 
@@ -616,6 +639,7 @@ class TimerCountdownService : Service() {
         endTimeMs = prefs.getLong("end", 0L)
         tag = prefs.getString("tag", null)
         alarmRecordId = prefs.getLong("alarmId", -1L).takeIf { it > 0L }
+        startedAtMillis = prefs.getLong("startedAt", 0L)
         if (prefs.getBoolean("paused", false)) {
             _serviceState.value = TimerServiceState.PAUSED(totalSeconds, remainingSeconds, tag, alarmRecordId)
         } else if (endTimeMs > 0L) {
@@ -643,6 +667,30 @@ class TimerCountdownService : Service() {
             mins > 0 -> "${mins}分${secs}秒"
             else -> "${secs}秒"
         }
+    }
+
+    private suspend fun saveSessionWithHeartRate(
+        durationSeconds: Int,
+        sessionTag: String?,
+        startTimeMillis: Long,
+        endTimeMillis: Long
+    ) {
+        val samples = try {
+            heartRateRepository.getHeartRatesBetweenSync(startTimeMillis, endTimeMillis)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load heart-rate samples for timer session", e)
+            emptyList()
+        }
+        val stats = TimerHeartRateStats.fromSamples(samples)
+        timerSessionRepository.saveSession(
+            durationSeconds = durationSeconds,
+            tag = sessionTag,
+            startTimeMillis = startTimeMillis,
+            endTimeMillis = endTimeMillis,
+            avgHeartRate = stats.avgHeartRate,
+            maxHeartRate = stats.maxHeartRate,
+            minHeartRate = stats.minHeartRate
+        )
     }
 
     private fun defaultNotificationTitle(): String {

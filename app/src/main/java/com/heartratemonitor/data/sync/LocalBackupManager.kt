@@ -143,6 +143,11 @@ class LocalBackupManager @Inject constructor(
                     writer.name("timestamp").value(entity.timestamp)
                     writer.name("durationSeconds").value(entity.durationSeconds)
                     if (entity.tag != null) writer.name("tag").value(entity.tag) else writer.name("tag").nullValue()
+                    if (entity.startTimeMillis != null) writer.name("startTimeMillis").value(entity.startTimeMillis) else writer.name("startTimeMillis").nullValue()
+                    if (entity.endTimeMillis != null) writer.name("endTimeMillis").value(entity.endTimeMillis) else writer.name("endTimeMillis").nullValue()
+                    if (entity.avgHeartRate != null) writer.name("avgHeartRate").value(entity.avgHeartRate) else writer.name("avgHeartRate").nullValue()
+                    if (entity.maxHeartRate != null) writer.name("maxHeartRate").value(entity.maxHeartRate) else writer.name("maxHeartRate").nullValue()
+                    if (entity.minHeartRate != null) writer.name("minHeartRate").value(entity.minHeartRate) else writer.name("minHeartRate").nullValue()
                     writer.endObject()
                 }
                 after = page.last().timestamp
@@ -248,6 +253,11 @@ class LocalBackupManager @Inject constructor(
                 var timestamp = 0L
                 var duration = 0
                 var tag: String? = null
+                var startTime: Long? = null
+                var endTime: Long? = null
+                var avgHr: Int? = null
+                var maxHr: Int? = null
+                var minHr: Int? = null
                 reader.beginObject()
                 while (reader.hasNext()) {
                     when (reader.nextName()) {
@@ -257,11 +267,38 @@ class LocalBackupManager @Inject constructor(
                         "tag" -> tag = if (reader.peek() == android.util.JsonToken.NULL) {
                             reader.nextNull(); null
                         } else reader.nextString()
+                        "startTimeMillis", "start_time_millis" -> startTime = if (reader.peek() == android.util.JsonToken.NULL) {
+                            reader.nextNull(); null
+                        } else reader.nextLong()
+                        "endTimeMillis", "end_time_millis" -> endTime = if (reader.peek() == android.util.JsonToken.NULL) {
+                            reader.nextNull(); null
+                        } else reader.nextLong()
+                        "avgHeartRate", "avg_heart_rate" -> avgHr = if (reader.peek() == android.util.JsonToken.NULL) {
+                            reader.nextNull(); null
+                        } else reader.nextInt()
+                        "maxHeartRate", "max_heart_rate" -> maxHr = if (reader.peek() == android.util.JsonToken.NULL) {
+                            reader.nextNull(); null
+                        } else reader.nextInt()
+                        "minHeartRate", "min_heart_rate" -> minHr = if (reader.peek() == android.util.JsonToken.NULL) {
+                            reader.nextNull(); null
+                        } else reader.nextInt()
                         else -> reader.skipValue()
                     }
                 }
                 reader.endObject()
-                result.add(TimerSessionEntity(id = id, timestamp = timestamp, durationSeconds = duration, tag = tag))
+                result.add(
+                    TimerSessionEntity(
+                        id = id,
+                        timestamp = timestamp,
+                        durationSeconds = duration,
+                        tag = tag,
+                        startTimeMillis = startTime,
+                        endTimeMillis = endTime,
+                        avgHeartRate = avgHr,
+                        maxHeartRate = maxHr,
+                        minHeartRate = minHr
+                    )
+                )
             }
             reader.endArray()
         }

@@ -20,5 +20,20 @@ data class TimerSessionEntity(
     val durationSeconds: Int,
 
     @ColumnInfo(name = "tag")
-    val tag: String? = null
+    val tag: String? = null,
+
+    @ColumnInfo(name = "start_time_millis")
+    val startTimeMillis: Long? = null,
+
+    @ColumnInfo(name = "end_time_millis")
+    val endTimeMillis: Long? = null,
+
+    @ColumnInfo(name = "avg_heart_rate")
+    val avgHeartRate: Int? = null,
+
+    @ColumnInfo(name = "max_heart_rate")
+    val maxHeartRate: Int? = null,
+
+    @ColumnInfo(name = "min_heart_rate")
+    val minHeartRate: Int? = null
 )

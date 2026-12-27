@@ -1,31 +1,49 @@
 package com.heartratemonitor.ui.components
 
 import android.content.Context
-import android.graphics.*
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.heartratemonitor.util.WaveformMath
+import com.heartratemonitor.util.WaveformPoint
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * 心电图风格心率曲线（AndroidView 版，原生 View.onDraw 保证每次数据变化都能重绘）
+ * 心率曲线。支持按真实时间比例绘制，并在断连空隙处断开折线。
  */
 @Composable
 fun HeartRateWaveView(
-    heartRateHistory: List<Int>,
+    samples: List<WaveformPoint>,
     modifier: Modifier = Modifier,
-    waveColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFFEE4000),
-    gridColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFF1a3a1a),
-    gridBigColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFF2a5a2a),
-    backgroundColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFF0a0a0a),
+    waveColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
+    gridColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+    gridBigColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.32f),
+    backgroundColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.surface,
+    axisColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+    tooltipBackground: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.inverseSurface,
+    tooltipContent: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.inverseOnSurface,
     fixedHeight: Dp? = null,
     showYAxis: Boolean = false,
     yAxisRange: IntRange = 50..200,
@@ -33,51 +51,82 @@ fun HeartRateWaveView(
     val yAxisLabels = yAxisRange.step(50).toList()
     val density = LocalDensity.current
     val labelWidthPx = with(density) { (if (showYAxis) 40.dp else 0.dp).toPx() }
-
-    // 将 Compose 颜色转为 Int，避免在 View 内重复转换
-    val waveColorInt = waveColor.toArgb()
-    val gridColorInt = gridColor.toArgb()
-    val gridBigColorInt = gridBigColor.toArgb()
-    val bgColorInt = backgroundColor.toArgb()
+    val darkSurface = backgroundColor.luminance() < 0.4f
 
     AndroidView(
         factory = { ctx ->
-            WaveChartView(ctx).apply {
-                setWillNotDraw(false)
-            }
+            WaveChartView(ctx).apply { setWillNotDraw(false) }
         },
         update = { view ->
             view.setData(
-                data = heartRateHistory,
+                points = samples,
                 yAxisLabels = yAxisLabels,
                 showYAxis = showYAxis,
                 labelWidthPx = labelWidthPx,
-                waveColor = waveColorInt,
-                gridColor = gridColorInt,
-                gridBigColor = gridBigColorInt,
-                bgColor = bgColorInt,
+                waveColor = waveColor.toArgb(),
+                gridColor = gridColor.toArgb(),
+                gridBigColor = gridBigColor.toArgb(),
+                bgColor = backgroundColor.toArgb(),
+                axisColor = axisColor.toArgb(),
+                tooltipBg = tooltipBackground.toArgb(),
+                tooltipFg = tooltipContent.toArgb(),
+                darkSurface = darkSurface
             )
         },
         modifier = modifier
     )
 }
 
+@Composable
+fun HeartRateWaveView(
+    heartRateHistory: List<Int>,
+    modifier: Modifier = Modifier,
+    waveColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
+    gridColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+    gridBigColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.32f),
+    backgroundColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.surface,
+    fixedHeight: Dp? = null,
+    showYAxis: Boolean = false,
+    yAxisRange: IntRange = 50..200,
+) {
+    val now = System.currentTimeMillis()
+    val samples = heartRateHistory.asReversed().mapIndexed { index, hr ->
+        WaveformPoint(timestamp = now - (heartRateHistory.size - 1 - index) * 1000L, heartRate = hr)
+    }
+    HeartRateWaveView(
+        samples = samples,
+        modifier = modifier,
+        waveColor = waveColor,
+        gridColor = gridColor,
+        gridBigColor = gridBigColor,
+        backgroundColor = backgroundColor,
+        fixedHeight = fixedHeight,
+        showYAxis = showYAxis,
+        yAxisRange = yAxisRange
+    )
+}
+
 private class WaveChartView(context: Context) : View(context) {
 
-    private var data: List<Int> = emptyList()
+    private var layoutPoints: List<com.heartratemonitor.util.WaveformLayoutPoint> = emptyList()
     private var yAxisLabels: List<Int> = emptyList()
     private var showYAxis: Boolean = false
     private var labelWidthPx: Float = 0f
     private var waveColor: Int = Color.RED
     private var gridColor: Int = Color.GREEN
     private var gridBigColor: Int = Color.GREEN
-    private var bgColor: Int = Color.BLACK
+    private var bgColor: Int = Color.WHITE
+    private var axisColor: Int = Color.DKGRAY
+    private var tooltipBg: Int = Color.DKGRAY
+    private var tooltipFg: Int = Color.WHITE
+    private var darkSurface: Boolean = false
 
-    // Long press indicator
     private var selectedX: Float = -1f
     private var selectedIndex: Int = -1
     private val autoHideHandler = Handler(Looper.getMainLooper())
     private val autoHideRunnable = Runnable { clearSelection() }
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
+    private val axisTimeFormat = SimpleDateFormat("HH:mm", Locale.CHINA)
 
     private val gestureDetector: GestureDetector
     private val wavePath = Path()
@@ -85,23 +134,16 @@ private class WaveChartView(context: Context) : View(context) {
     private var glowShader: LinearGradient? = null
     private var cachedShaderHeight = -1f
     private var cachedShaderColor = 0
-    private var gridLines: FloatArray = FloatArray(0)
-    private var cachedGridWidth = -1f
-    private var cachedGridHeight = -1f
 
-    // Pre-allocated paints
     private val bgPaint = Paint()
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val gridBigPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        strokeWidth = 2f
+        strokeWidth = 2.5f
     }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val refLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 0.5f
@@ -111,51 +153,39 @@ private class WaveChartView(context: Context) : View(context) {
         typeface = Typeface.DEFAULT
         textAlign = Paint.Align.RIGHT
     }
-    // Indicator paints
+    private val xLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 22f
+        textAlign = Paint.Align.CENTER
+    }
     private val indicatorLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f
-        color = Color.argb(180, 255, 255, 255)
         setPathEffect(DashPathEffect(floatArrayOf(6f, 4f), 0f))
     }
-    private val indicatorDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.WHITE
-    }
+    private val indicatorDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val indicatorRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
-        color = waveColor
     }
-    private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(220, 30, 30, 30)
-        style = Paint.Style.FILL
-    }
+    private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val bubbleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(180, 255, 255, 255)
         style = Paint.Style.STROKE
         strokeWidth = 1f
     }
     private val bubbleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 28f
+        textSize = 26f
         typeface = Typeface.DEFAULT_BOLD
-        color = Color.WHITE
         textAlign = Paint.Align.CENTER
     }
 
     init {
         gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onLongPress(e: MotionEvent) {
-                handleTouch(e.x)
-            }
+            override fun onLongPress(e: MotionEvent) { handleTouch(e.x) }
             override fun onDown(e: MotionEvent): Boolean {
                 handleTouch(e.x)
                 return true
             }
-            override fun onScroll(
-                e1: MotionEvent?, e2: MotionEvent,
-                dx: Float, dy: Float
-            ): Boolean {
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
                 if (selectedIndex >= 0) handleTouch(e2.x)
                 return true
             }
@@ -180,18 +210,16 @@ private class WaveChartView(context: Context) : View(context) {
         return true
     }
 
+    private fun chartWidth(): Float = width.toFloat() - labelWidthPx - 4f
+
+    private fun xFor(fraction: Float): Float = labelWidthPx + fraction * chartWidth()
+
     private fun handleTouch(touchX: Float) {
-        if (data.isEmpty()) return
-        val w = width.toFloat()
-        val leftPad = labelWidthPx
-        val rightPad = 4f
-        val pointCount = data.size.coerceAtLeast(2)
-        val stepX = (w - leftPad - rightPad) / (pointCount - 1)
-
-        val index = ((touchX - leftPad) / stepX).toInt()
-            .coerceIn(0, data.lastIndex)
-        val snappedX = leftPad + index * stepX
-
+        if (layoutPoints.isEmpty()) return
+        val index = layoutPoints.indices.minByOrNull { i ->
+            kotlin.math.abs(xFor(layoutPoints[i].xFraction) - touchX)
+        } ?: return
+        val snappedX = xFor(layoutPoints[index].xFraction)
         if (index != selectedIndex || touchX != selectedX) {
             selectedIndex = index
             selectedX = snappedX
@@ -212,7 +240,7 @@ private class WaveChartView(context: Context) : View(context) {
     }
 
     fun setData(
-        data: List<Int>,
+        points: List<WaveformPoint>,
         yAxisLabels: List<Int>,
         showYAxis: Boolean,
         labelWidthPx: Float,
@@ -220,8 +248,12 @@ private class WaveChartView(context: Context) : View(context) {
         gridColor: Int,
         gridBigColor: Int,
         bgColor: Int,
+        axisColor: Int,
+        tooltipBg: Int,
+        tooltipFg: Int,
+        darkSurface: Boolean
     ) {
-        this.data = if (data.size <= 1) data else data.asReversed().toList()
+        this.layoutPoints = WaveformMath.layout(points)
         this.yAxisLabels = yAxisLabels
         this.showYAxis = showYAxis
         this.labelWidthPx = labelWidthPx
@@ -229,38 +261,36 @@ private class WaveChartView(context: Context) : View(context) {
         this.gridColor = gridColor
         this.gridBigColor = gridBigColor
         this.bgColor = bgColor
-        invalidate() // Force redraw
+        this.axisColor = axisColor
+        this.tooltipBg = tooltipBg
+        this.tooltipFg = tooltipFg
+        this.darkSurface = darkSurface
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        // Background
         bgPaint.color = bgColor
         canvas.drawRect(0f, 0f, w, h, bgPaint)
-
-        // Grid
         drawGrid(canvas, w, h, 20f, gridColor)
         drawGrid(canvas, w, h, 50f, gridBigColor)
 
-        // Wave parameters
         val minVal = 40f
         val maxVal = 220f
         val range = maxVal - minVal
-        val topPad = h * 0.15f
-        val bottomPad = h * 0.85f
+        val topPad = h * 0.12f
+        val bottomPad = h * 0.82f
         val chartHeight = bottomPad - topPad
         val leftPad = labelWidthPx
         val rightPad = 4f
 
-        // Y axis
         if (showYAxis) {
-            textPaint.color = Color.argb(128, 255, 255, 255)
-            refLinePaint.color = Color.argb(30, 255, 255, 255)
+            textPaint.color = axisColor
+            refLinePaint.color = Color.argb(40, Color.red(axisColor), Color.green(axisColor), Color.blue(axisColor))
             yAxisLabels.forEach { hr ->
                 val normalized = (hr - minVal) / range
                 val y = bottomPad - normalized * chartHeight
@@ -269,142 +299,108 @@ private class WaveChartView(context: Context) : View(context) {
             }
         }
 
-        // Wave curve
-        if (data.isNotEmpty()) {
-            val pointCount = data.size.coerceAtLeast(2)
-            val stepX = if (pointCount > 1) (w - leftPad - rightPad) / (pointCount - 1) else 0f
+        if (layoutPoints.isEmpty()) return
 
-            // Main curve
-            wavePath.rewind()
-            data.forEachIndexed { index, hr ->
-                val x = leftPad + index * stepX
-                val normalizedHr = (hr - minVal) / range
-                val y = bottomPad - normalizedHr * chartHeight
-                if (index == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
-            }
-            wavePaint.color = waveColor
-            canvas.drawPath(wavePath, wavePaint)
+        fun yFor(hr: Int): Float {
+            val normalized = (hr.coerceIn(40, 220) - minVal) / range
+            return bottomPad - normalized * chartHeight
+        }
 
-            // Glow gradient
-            if (data.size > 1) {
-                glowPath.rewind()
-                data.forEachIndexed { index, hr ->
-                    val x = leftPad + index * stepX
-                    val normalizedHr = (hr - minVal) / range
-                    val y = bottomPad - normalizedHr * chartHeight
-                    if (index == 0) glowPath.moveTo(x, y) else glowPath.lineTo(x, y)
+        wavePath.rewind()
+        glowPath.rewind()
+        var glowStarted = false
+        layoutPoints.forEachIndexed { index, item ->
+            val x = xFor(item.xFraction)
+            val y = yFor(item.point.heartRate)
+            if (index == 0 || item.breakBefore) {
+                wavePath.moveTo(x, y)
+                if (!glowStarted) {
+                    glowPath.moveTo(x, y)
+                    glowStarted = true
+                } else {
+                    glowPath.moveTo(x, y)
                 }
-                glowPath.lineTo(leftPad + (data.size - 1) * stepX, h)
-                glowPath.lineTo(leftPad, h)
-                glowPath.close()
-
-                if (glowShader == null || cachedShaderHeight != h || cachedShaderColor != waveColor) {
-                    glowShader = LinearGradient(
-                        0f, topPad, 0f, h, intArrayOf(
-                            Color.argb(38, Color.red(waveColor), Color.green(waveColor), Color.blue(waveColor)),
-                            Color.argb(5, Color.red(waveColor), Color.green(waveColor), Color.blue(waveColor)),
-                            Color.TRANSPARENT
-                        ), null, Shader.TileMode.CLAMP
-                    )
-                    cachedShaderHeight = h
-                    cachedShaderColor = waveColor
-                }
-                glowPaint.shader = glowShader
-                canvas.drawPath(glowPath, glowPaint)
-                glowPaint.shader = null
+            } else {
+                wavePath.lineTo(x, y)
+                glowPath.lineTo(x, y)
             }
+        }
+        wavePaint.color = waveColor
+        canvas.drawPath(wavePath, wavePaint)
 
-            // Latest value indicator (rightmost point = newest data)
-            if (data.isNotEmpty()) {
-                val lastHr = data.last()
-                val lastX = w - rightPad
-                val normalizedHr = (lastHr - minVal) / range
-                val lastY = bottomPad - normalizedHr * chartHeight
-
-                // Dot
-                canvas.drawCircle(lastX, lastY, 5f, indicatorDotPaint)
-                canvas.drawCircle(lastX, lastY, 7f, indicatorRingPaint)
-
-                // Value label: "65" — always above the dot
-                val labelText = "$lastHr"
-                bubbleTextPaint.textSize = 32f
-                val labelWidth = bubbleTextPaint.measureText(labelText)
-                val lbW = labelWidth + 20f
-                val lbH = 38f
-                val lbX = (lastX - lbW / 2f).coerceIn(leftPad, w - rightPad - lbW)
-                val lbY = (lastY - lbH - 12f).coerceAtLeast(topPad)
-
-                val lbRect = RectF(lbX, lbY, lbX + lbW, lbY + lbH)
-                canvas.drawRoundRect(lbRect, 6f, 6f, bubblePaint)
-                canvas.drawRoundRect(lbRect, 6f, 6f, bubbleStrokePaint)
-                canvas.drawText(labelText, lbRect.centerX(), lbRect.centerY() + 11f, bubbleTextPaint)
+        if (layoutPoints.size > 1) {
+            val lastX = xFor(layoutPoints.last().xFraction)
+            val firstX = xFor(layoutPoints.first().xFraction)
+            glowPath.lineTo(lastX, h)
+            glowPath.lineTo(firstX, h)
+            glowPath.close()
+            if (glowShader == null || cachedShaderHeight != h || cachedShaderColor != waveColor) {
+                glowShader = LinearGradient(
+                    0f, topPad, 0f, h, intArrayOf(
+                        Color.argb(38, Color.red(waveColor), Color.green(waveColor), Color.blue(waveColor)),
+                        Color.argb(5, Color.red(waveColor), Color.green(waveColor), Color.blue(waveColor)),
+                        Color.TRANSPARENT
+                    ), null, Shader.TileMode.CLAMP
+                )
+                cachedShaderHeight = h
+                cachedShaderColor = waveColor
             }
+            glowPaint.shader = glowShader
+            canvas.drawPath(glowPath, glowPaint)
+            glowPaint.shader = null
+        }
 
-            // Long press indicator
-            if (selectedIndex in data.indices && selectedX >= 0f) {
-                val hr = data[selectedIndex]
-                val normalizedHr = (hr - minVal) / range
-                val dotY = bottomPad - normalizedHr * chartHeight
+        xLabelPaint.color = axisColor
+        val first = layoutPoints.first().point.timestamp
+        val last = layoutPoints.last().point.timestamp
+        canvas.drawText(axisTimeFormat.format(Date(first)), leftPad + 28f, h - 8f, xLabelPaint)
+        canvas.drawText(axisTimeFormat.format(Date(last)), w - rightPad - 28f, h - 8f, xLabelPaint)
 
-                // Vertical dashed line
-                canvas.drawLine(selectedX, topPad, selectedX, h, indicatorLinePaint)
+        val latest = layoutPoints.last()
+        val lastX = xFor(latest.xFraction)
+        val lastY = yFor(latest.point.heartRate)
+        indicatorDotPaint.color = if (darkSurface) Color.WHITE else waveColor
+        indicatorRingPaint.color = waveColor
+        canvas.drawCircle(lastX, lastY, 5f, indicatorDotPaint)
+        canvas.drawCircle(lastX, lastY, 7f, indicatorRingPaint)
 
-                // Dot on the curve
-                canvas.drawCircle(selectedX, dotY, 6f, indicatorDotPaint)
-                canvas.drawCircle(selectedX, dotY, 8f, indicatorRingPaint)
+        if (selectedIndex in layoutPoints.indices && selectedX >= 0f) {
+            val selected = layoutPoints[selectedIndex]
+            val hr = selected.point.heartRate
+            val dotY = yFor(hr)
+            indicatorLinePaint.color = Color.argb(180, Color.red(axisColor), Color.green(axisColor), Color.blue(axisColor))
+            canvas.drawLine(selectedX, topPad, selectedX, bottomPad, indicatorLinePaint)
+            canvas.drawCircle(selectedX, dotY, 6f, indicatorDotPaint)
+            canvas.drawCircle(selectedX, dotY, 8f, indicatorRingPaint)
 
-                // Bubble: "65 BPM"
-                val label = "$hr BPM"
-                bubbleTextPaint.textSize = 28f
-                val textWidth = bubbleTextPaint.measureText(label)
-                val bubbleW = textWidth + 24f
-                val bubbleH = 40f
-                val bubbleX = (selectedX - bubbleW / 2f).coerceIn(leftPad, w - rightPad - bubbleW)
-                val bubbleY = dotY - bubbleH - 16f
-
-                // Rounded rect background
-                val bubbleRect = RectF(bubbleX, bubbleY, bubbleX + bubbleW, bubbleY + bubbleH)
-                canvas.drawRoundRect(bubbleRect, 8f, 8f, bubblePaint)
-                canvas.drawRoundRect(bubbleRect, 8f, 8f, bubbleStrokePaint)
-
-                // Text
-                canvas.drawText(label, bubbleRect.centerX(), bubbleRect.centerY() + 10f, bubbleTextPaint)
-            }
+            val label = "${timeFormat.format(Date(selected.point.timestamp))}  $hr BPM"
+            bubbleTextPaint.color = tooltipFg
+            bubblePaint.color = tooltipBg
+            bubbleStrokePaint.color = Color.argb(120, Color.red(tooltipFg), Color.green(tooltipFg), Color.blue(tooltipFg))
+            val textWidth = bubbleTextPaint.measureText(label)
+            val bubbleW = textWidth + 24f
+            val bubbleH = 40f
+            val bubbleX = (selectedX - bubbleW / 2f).coerceIn(leftPad, w - rightPad - bubbleW)
+            val bubbleY = (dotY - bubbleH - 16f).coerceAtLeast(4f)
+            val bubbleRect = RectF(bubbleX, bubbleY, bubbleX + bubbleW, bubbleY + bubbleH)
+            canvas.drawRoundRect(bubbleRect, 8f, 8f, bubblePaint)
+            canvas.drawRoundRect(bubbleRect, 8f, 8f, bubbleStrokePaint)
+            canvas.drawText(label, bubbleRect.centerX(), bubbleRect.centerY() + 9f, bubbleTextPaint)
         }
     }
 
     private fun drawGrid(canvas: Canvas, w: Float, h: Float, gridSize: Float, color: Int) {
-        if (cachedGridWidth != w || cachedGridHeight != h) {
-            val lines = ArrayList<Float>()
-            var y = 0f
-            while (y < h) {
-                lines.add(0f); lines.add(y); lines.add(w); lines.add(y)
-                y += 20f
-            }
-            var x = 0f
-            while (x < w) {
-                lines.add(x); lines.add(0f); lines.add(x); lines.add(h)
-                x += 20f
-            }
-            gridLines = lines.toFloatArray()
-            cachedGridWidth = w
-            cachedGridHeight = h
-        }
         gridPaint.color = color
         gridPaint.strokeWidth = 1f
-        if (gridSize >= 50f) {
-            var y = 0f
-            while (y < h) {
-                canvas.drawLine(0f, y, w, y, gridPaint)
-                y += gridSize
-            }
-            var x = 0f
-            while (x < w) {
-                canvas.drawLine(x, 0f, x, h, gridPaint)
-                x += gridSize
-            }
-        } else if (gridLines.isNotEmpty()) {
-            canvas.drawLines(gridLines, gridPaint)
+        var y = 0f
+        while (y < h) {
+            canvas.drawLine(0f, y, w, y, gridPaint)
+            y += gridSize
+        }
+        var x = 0f
+        while (x < w) {
+            canvas.drawLine(x, 0f, x, h, gridPaint)
+            x += gridSize
         }
     }
 }

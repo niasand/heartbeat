@@ -22,6 +22,9 @@ import com.heartratemonitor.ble.BleScanner
 import com.heartratemonitor.ui.MainActivity
 import com.heartratemonitor.data.pref.PreferencesManager
 import com.heartratemonitor.data.HeartRateIngestor
+import com.heartratemonitor.data.dao.AlertEventDao
+import com.heartratemonitor.data.entity.AlertEventEntity
+import com.heartratemonitor.data.entity.AlertEventType
 import com.heartratemonitor.util.HeartRateValidator
 import com.heartratemonitor.util.NotificationThrottle
 import dagger.hilt.android.AndroidEntryPoint
@@ -63,6 +66,9 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
     @Inject
     lateinit var heartRateIngestor: HeartRateIngestor
 
+    @Inject
+    lateinit var alertEventDao: AlertEventDao
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val binder = LocalBinder()
 
@@ -72,6 +78,9 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
 
     private var lastAlertTime = 0L
     private val alertCooldown = 30000L
+    private var lastDisconnectAlertTime = 0L
+    private val disconnectAlertCooldown = 30000L
+    private var wasConnected = false
     private var lastNotifiedHeartRate = 0
     private var lastNotificationAt = 0L
 
@@ -157,11 +166,13 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
                 when (state) {
                     is com.heartratemonitor.ble.ConnectionState.CONNECTED -> {
                         _serviceState.value = ServiceState.MONITORING
+                        wasConnected = true
                         updateNotification(lastNotifiedHeartRate, force = true)
                     }
                     is com.heartratemonitor.ble.ConnectionState.DISCONNECTED -> {
                         _serviceState.value = ServiceState.IDLE
                         updateNotification(lastNotifiedHeartRate, reconnecting = true, force = true)
+                        maybeAlertDisconnect()
                     }
                     is com.heartratemonitor.ble.ConnectionState.CONNECTING -> {
                         _serviceState.value = ServiceState.CONNECTING
@@ -209,13 +220,81 @@ class BleHeartRateService : Service(), TextToSpeech.OnInitListener {
         }
 
         when {
-            heartRate > highThreshold -> {
+            heartRate > highThreshold && preferencesManager.cachedHighAlertEnabled -> {
                 triggerAlert("心率过高警告，当前心率$heartRate")
+                recordAlert(AlertEventType.HIGH_HR, heartRate, "心率过高：$heartRate BPM")
                 lastAlertTime = now
             }
-            heartRate < lowThreshold -> {
+            heartRate < lowThreshold && preferencesManager.cachedLowAlertEnabled -> {
                 triggerAlert("心率过低警告，当前心率$heartRate")
+                recordAlert(AlertEventType.LOW_HR, heartRate, "心率过低：$heartRate BPM")
                 lastAlertTime = now
+            }
+        }
+    }
+
+    private fun maybeAlertDisconnect() {
+        if (!wasConnected) return
+        if (bleConnectionManager.wasUserInitiatedDisconnect()) {
+            wasConnected = false
+            return
+        }
+        if (!preferencesManager.cachedDisconnectAlertEnabled) {
+            wasConnected = false
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastDisconnectAlertTime < disconnectAlertCooldown) {
+            wasConnected = false
+            return
+        }
+        lastDisconnectAlertTime = now
+        wasConnected = false
+        val timeout = bleConnectionManager.wasDisconnectedByTimeout()
+        val message = if (timeout) "心率数据中断超过20秒" else "心率设备已断开"
+        triggerDisconnectAlert(message)
+        recordAlert(
+            if (timeout) AlertEventType.NO_DATA else AlertEventType.DISCONNECT,
+            lastNotifiedHeartRate.takeIf { it > 0 },
+            message
+        )
+    }
+
+    private fun triggerDisconnectAlert(message: String) {
+        vibrator?.let {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                it.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 150, 400), -1))
+            } else {
+                @Suppress("DEPRECATION")
+                it.vibrate(longArrayOf(0, 400, 150, 400), -1)
+            }
+        }
+        if (preferencesManager.cachedDisconnectAlertSound) {
+            try {
+                val notification = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                RingtoneManager.getRingtone(applicationContext, notification)?.play()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to play disconnect alert sound", e)
+            }
+        }
+        if (isTtsReady) {
+            textToSpeech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "disconnect")
+        }
+    }
+
+    private fun recordAlert(type: String, heartRate: Int?, message: String) {
+        serviceScope.launch {
+            try {
+                alertEventDao.insert(
+                    AlertEventEntity(
+                        timestamp = System.currentTimeMillis(),
+                        type = type,
+                        heartRate = heartRate,
+                        message = message
+                    )
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to record alert event", e)
             }
         }
     }

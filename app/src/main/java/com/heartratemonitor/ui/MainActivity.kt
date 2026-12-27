@@ -12,6 +12,9 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import android.view.WindowManager
+import com.heartratemonitor.ble.ConnectionState
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.heartratemonitor.R
 import com.heartratemonitor.service.BleHeartRateService
@@ -118,8 +121,30 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun HeartRateMonitorApp(viewModel: HeartRateViewModel) {
     val themeColor by viewModel.themeColor.collectAsState()
+    val themeMode by viewModel.themeMode.collectAsState()
+    val keepScreenOn by viewModel.keepScreenOn.collectAsState()
+    val connectionState by viewModel.connectionState.collectAsState()
+    val timerState by viewModel.timerServiceState.collectAsState()
+    val view = LocalView.current
+    val shouldKeepScreenOn = keepScreenOn && (
+        connectionState is ConnectionState.CONNECTED ||
+            timerState is TimerCountdownService.TimerServiceState.RUNNING ||
+            timerState is TimerCountdownService.TimerServiceState.PAUSED
+        )
 
-    HeartRateMonitorTheme(themeColor = themeColor) {
+    DisposableEffect(shouldKeepScreenOn) {
+        val window = (view.context as? android.app.Activity)?.window
+        if (shouldKeepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    HeartRateMonitorTheme(themeColor = themeColor, themeMode = themeMode) {
         HeartRateScreen(viewModel = viewModel)
     }
 }
